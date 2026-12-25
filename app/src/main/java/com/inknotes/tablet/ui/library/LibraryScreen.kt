@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -92,7 +93,7 @@ import com.inknotes.tablet.ui.UiState
 import com.inknotes.tablet.ui.dialogs.NotionLibraryPane
 import com.inknotes.tablet.ui.theme.InkPrimary
 import com.inknotes.tablet.ui.theme.InkSuccess
-import com.inknotes.tablet.ui.theme.InkSurfaceBg
+import com.inknotes.tablet.ui.theme.LocalInkPalette
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -117,6 +118,7 @@ fun LibraryScreen(
     onRequestImportBundle: () -> Unit,
     onRequestLinkDriveFolder: () -> Unit,
     onOpenGoogleAccount: () -> Unit,
+    onOpenStylePicker: () -> Unit,
     onOpenSecurity: () -> Unit,
     onOpenSettings: () -> Unit,
     onRefreshDriveCloud: () -> Unit,
@@ -166,11 +168,12 @@ fun LibraryScreen(
     }
 
     val currentFolder = state.library.folders.firstOrNull { it.id == state.selectedFolderId }
+    val palette = LocalInkPalette.current
 
-    Row(modifier = Modifier.fillMaxSize().background(InkSurfaceBg)) {
-        // Tablet Navigation Rail (GoodNotes sidebar aesthetic)
+    Row(modifier = Modifier.fillMaxSize().background(palette.libraryBg)) {
+        // Tablet Navigation Rail (unified visual palette)
         NavigationRail(
-            containerColor = MaterialTheme.colorScheme.surface,
+            containerColor = palette.topChromeBg,
             header = {
                 Box(
                     modifier = Modifier
@@ -178,7 +181,7 @@ fun LibraryScreen(
                         .size(46.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(
-                            Brush.linearGradient(listOf(InkPrimary, Color(0xFF3B82F6)))
+                            Brush.linearGradient(listOf(palette.primaryAccent, palette.secondaryAccent))
                         ),
                     contentAlignment = Alignment.Center
                 ) {
@@ -223,6 +226,13 @@ fun LibraryScreen(
                 label = { Text("Notion") }
             )
             Spacer(Modifier.weight(1f))
+            IconButton(onClick = onOpenStylePicker) {
+                Icon(
+                    Icons.Rounded.Palette,
+                    contentDescription = "Estilo visual",
+                    tint = palette.primaryAccent
+                )
+            }
             IconButton(onClick = onOpenGoogleAccount) {
                 Icon(
                     Icons.Rounded.AccountCircle,
@@ -234,7 +244,7 @@ fun LibraryScreen(
                 Icon(
                     Icons.Rounded.Security,
                     contentDescription = "Seguridad y PIN",
-                    tint = if (state.settings.appLockEnabled) InkPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                    tint = if (state.settings.appLockEnabled) palette.primaryAccent else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             IconButton(onClick = onOpenSettings, modifier = Modifier.padding(bottom = 12.dp)) {
@@ -243,10 +253,10 @@ fun LibraryScreen(
         }
 
         Scaffold(
-            containerColor = InkSurfaceBg,
+            containerColor = palette.libraryBg,
             topBar = {
                 TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = InkSurfaceBg),
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = palette.libraryBg),
                     title = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             val titleText = when {

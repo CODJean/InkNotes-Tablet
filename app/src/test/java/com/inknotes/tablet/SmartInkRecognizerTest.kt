@@ -1,0 +1,125 @@
+package com.inknotes.tablet
+
+import com.inknotes.tablet.canvas.SmartInkRecognizer
+import com.inknotes.tablet.model.InkStroke
+import com.inknotes.tablet.model.PenTool
+import com.inknotes.tablet.model.ShapeKind
+import com.inknotes.tablet.model.StrokePoint
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+class SmartInkRecognizerTest {
+
+    @Test
+    fun recognizesStraightLineCircleRectangleAndTriangleOnHold() {
+        // 1. Wobbly horizontal line -> ShapeKind.LINE
+        val linePts = (0..12).map { i ->
+            StrokePoint(x = 100f + i * 25f, y = 200f + (if (i % 2 == 0) 3f else -3f))
+        }
+        val line = SmartInkRecognizer.recognizeHeldShape(linePts, 0xFF111827, 4f)
+        assertNotNull(line)
+        assertEquals(ShapeKind.LINE, line!!.kind)
+
+        // 2. Hand-drawn circle loop -> ShapeKind.OVAL
+        val circlePts = (0..32).map { i ->
+            val a = (2.0 * PI * i) / 32.0
+            val r = 100.0 + (if (i % 3 == 0) 4.0 else -3.0)
+            StrokePoint((300.0 + r * cos(a)).toFloat(), (300.0 + r * sin(a)).toFloat())
+        }
+        val circle = SmartInkRecognizer.recognizeHeldShape(circlePts, 0xFF1B4FD8, 4f)
+        assertNotNull(circle)
+        assertEquals(ShapeKind.OVAL, circle!!.kind)
+
+        // 3. Hand-drawn rectangle loop -> ShapeKind.RECTANGLE
+        val rectPts = buildList {
+            for (i in 0..8) add(StrokePoint(100f + i * 25f, 100f))
+            for (i in 1..6) add(StrokePoint(300f, 100f + i * 25f))
+            for (i in 1..8) add(StrokePoint(300f - i * 25f, 250f))
+            for (i in 1..6) add(StrokePoint(100f, 250f - i * 25f))
+        }
+        val rect = SmartInkRecognizer.recognizeHeldShape(rectPts, 0xFF059669, 4f)
+        assertNotNull(rect)
+        assertEquals(ShapeKind.RECTANGLE, rect!!.kind)
+
+        // 4. Hand-drawn triangle loop -> ShapeKind.TRIANGLE
+        val triPts = buildList {
+            for (i in 0..6) add(StrokePoint(200f + i * 16f, 100f + i * 25f))
+            for (i in 1..12) add(StrokePoint(296f - i * 16f, 250f))
+            for (i in 1..6) add(StrokePoint(104f + i * 16f, 250f - i * 25f))
+        }
+        val tri = SmartInkRecognizer.recognizeHeldShape(triPts, 0xFFDC2626, 4f)
+        assertNotNull(tri)
+        assertEquals(ShapeKind.TRIANGLE, tri!!.kind)
+    }
+
+    @Test
+    fun scribbleToEraseDeletesTargetedStrokesAndRespectsHighlighterOnlyMode() {
+        val penStroke = InkStroke(
+            id = "pen_1",
+            tool = PenTool.FOUNTAIN_PEN,
+            colorArgb = 0xFF111827,
+            baseWidth = 4f,
+            points = listOf(StrokePoint(100f, 200f), StrokePoint(260f, 200f))
+        )
+        val hlStroke = InkStroke(
+            id = "hl_1",
+            tool = PenTool.HIGHLIGHTER,
+            colorArgb = 0xFFFDE047,
+            baseWidth = 24f,
+            isHighlighter = true,
+            points = listOf(StrokePoint(100f, 200f), StrokePoint(260f, 200f))
+        )
+
+        // Aggressive zig-zag scribble back and forth over y=200
+        val scribble = (0..18).map { i ->
+            StrokePoint(
+                x = if (i % 2 == 0) 95f else 265f,
+                y = 185f + (i * 2f)
+            )
+        }
+
+        val allHit = SmartInkRecognizer.detectScribbleEraseTargets(
+            scribblePoints = scribble,
+            existingStrokes = listOf(penStroke, hlStroke),
+            eraseHighlighterOnly = false
+        )
+        assertTrue(allHit.contains("pen_1"))
+        assertTrue(allHit.contains("hl_1"))
+
+        val hlOnlyHit = SmartInkRecognizer.detectScribbleEraseTargets(
+            scribblePoints = scribble,
+            existingStrokes = listOf(penStroke, hlStroke),
+            eraseHighlighterOnly = true
+        )
+        assertEquals(setOf("hl_1"), hlOnlyHit)
+
+        // Normal progressive wavy writing must NOT trigger scribble-to-erase
+        val normalWriting = (0..18).map { i ->
+            StrokePoint(x = 100f + i * 20f, y = 200f + (if (i % 2 == 0) 10f else -10f))
+        }
+        val falsePos = SmartInkRecognizer.detectScribbleEraseTargets(
+            scribblePoints = normalWriting,
+            existingStrokes = listOf(penStroke),
+            eraseHighlighterOnly = false
+        )
+        assertTrue("Normal progressive writing should never erase strokes", falsePos.isEmpty())
+    }
+
+    @Test
+    fun smoothStrokePointsPreservesEndpointsAndReducesJitter() {
+        val jittery = (0..10).map { i ->
+            StrokePoint(x = i * 20f, y = 100f + if (i % 2 == 0) 10f else -10f)
+        }
+        val smoothed = SmartInkRecognizer.smoothStrokePoints(jittery, level = 0.8f)
+        assertEquals(jittery.first().x, smoothed.first().x, 0.001f)
+        assertEquals(jittery.last().x, smoothed.last().x, 0.001f)
+        val rawAmp = jittery.maxOf { kotlin.math.abs(it.y - 100f) }
+        val smoothAmp = smoothed.subList(1, smoothed.lastIndex).maxOf { kotlin.math.abs(it.y - 100f) }
+        assertTrue("Smoothed jitter ($smoothAmp) should be lower than raw ($rawAmp)", smoothAmp < rawAmp)
+    }
+}

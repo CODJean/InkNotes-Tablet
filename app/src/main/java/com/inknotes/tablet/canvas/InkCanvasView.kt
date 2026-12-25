@@ -12,6 +12,7 @@ import android.graphics.RectF
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
@@ -30,15 +31,21 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Ultra-fluid hardware-accelerated tablet handwriting view:
- * - Unbuffered stylus dispatch (`requestUnbufferedDispatch`) for lowest digitizer latency.
- * - `androidx.input:input-motionprediction` (`MotionEventPredictor`) tip prediction.
- * - Historical batched points (`event.historySize`) + quadratic Bézier smoothing.
- * - Dual-layer viewport-sized offscreen dry-ink cache (zero giant-bitmap OOM even at 950% zoom!).
- * - Strict **950% maximum writing zoom**, calibrated either to the full page or to a focused photo.
- * - Clean handwriting ON/OFF toggle + optional "Solo Stylus (Rechazo de Palma)" mode.
- * - Integrated Lasso selection, Shapes preview, Eraser (stroke or zone), Laser trail, Photo tap/drag/focus,
- *   and interactive Region Capture crop overlay.
+ * Bulletproof hardware-accelerated tablet handwriting view combining GoodNotes + Samsung Notes UX:
+ *
+ * **Fixes the disappearing/invisible ink bug permanently:**
+ * 1. Tracks the active drawing pointer by `drawingPointerId` + `findPointerIndex(id)` so resting
+ *    palms never hijack index `0` or suppress stylus strokes (`ACTION_POINTER_DOWN` stylus priority!).
+ * 2. Guarded `bindPage(page, syncGeneration, resetView)` prevents Compose recompositions from
+ *    overwriting freshly drawn strokes with stale state snapshots.
+ * 3. Synchronous dry-cache rebuild guarantees committed ink stays visible on the exact lift frame.
+ *
+ * **Smart Writing Studio features:**
+ * - Live + post-stroke stabilization (`stabilizationLevel 0..1`).
+ * - **Hold-to-Shape** (`420ms` hold snaps line, arrow, oval/circle, triangle, or rect/square).
+ * - **Scribble-to-Erase** (zig-zag back-and-forth over existing ink deletes it cleanly).
+ * - **Auto-straighten highlighter** + **Erase-highlighter-only** mode.
+ * - Full opacity, angled Calligraphy nib, soft Pencil, **950% max writing zoom** (page or photo).
  */
 class InkCanvasView(context: Context) : View(context) {
 
@@ -50,12 +57,15 @@ class InkCanvasView(context: Context) : View(context) {
         fun onRegionCaptured(worldRect: RectF)
         fun onViewportSettled(visibleWorldRect: RectF, currentScale: Float)
         fun onSelectionChanged(selectedCount: Int)
+        fun onSmartActionFeedback(messageEs: String)
     }
 
     var listener: Listener? = null
 
-    // Document state
+    // Document state & generation guard (stops stale Compose recompositions from wiping strokes!)
     private var currentPage: NotePage = NotePage(pageNumber = 1)
+    private var lastAppliedSyncGeneration: Long = -1L
+    private var deskBackgroundColor: Int = Color.parseColor("#E5E9F2")
     private var pdfBaseBitmap: Bitmap? = null
     private var pdfTileBitmap: Bitmap? = null
     private var pdfTileWorldRect: RectF? = null
@@ -65,12 +75,21 @@ class InkCanvasView(context: Context) : View(context) {
     private var activeTool: PenTool = PenTool.FOUNTAIN_PEN
     private var activeColorArgb: Long = 0xFF111827
     private var activeStrokeWidth: Float = 4.5f
+    private var activeOpacity: Float = 1.0f
+    private var activeEraserWidth: Float = 26f
     private var activeShapeKind: ShapeKind = ShapeKind.RECTANGLE
     private var isHandwritingEnabled: Boolean = true
     private var stylusOnlyMode: Boolean = false
     private var isCaptureMode: Boolean = false
 
-    // Zoom & pan transform state (clamped by ZoomController up to 950%)
+    // Smart writing assistance settings
+    private var stabilizationLevel: Float = 0.45f
+    private var holdToShapeEnabled: Boolean = true
+    private var scribbleToEraseEnabled: Boolean = true
+    private var autoStraightHighlighter: Boolean = true
+    private var eraseHighlighterOnly: Boolean = false
+
+    // Zoom & pan transform state (clamped by ZoomController strictly up to 950%)
     private var canvasScale: Float = ZoomController.DEFAULT_ZOOM_SCALE
     private var panX: Float = 0f
     private var panY: Float = 0f
@@ -87,18 +106,33 @@ class InkCanvasView(context: Context) : View(context) {
     // Input prediction
     private var predictor: MotionEventPredictor? = null
 
-    // Active wet-ink state
+    // Per-pointer active drawing tracking (fixes palm+stylus multi-touch collision!)
     private val activePoints = mutableListOf<StrokePoint>()
-    private var strokeDownTimeMs: Long = 0L
+    private var drawingPointerId: Int = MotionEvent.INVALID_POINTER_ID
+    private var drawingWithStylus: Boolean = false
+    private var drawingToolInFlight: PenTool = PenTool.FOUNTAIN_PEN
     private var isDrawingStroke: Boolean = false
+    private var strokeDownTimeMs: Long = 0L
+    private var strokeDownScreenX: Float = 0f
+    private var strokeDownScreenY: Float = 0f
+    private var strokeMovedPx: Float = 0f
+    private var lastLiveWorldPoint: StrokePoint? = null
+
+    // Hold-to-Shape state
+    private var heldPreviewShape: ShapeElement? = null
+    private var holdAnchorScreenX: Float = 0f
+    private var holdAnchorScreenY: Float = 0f
+
+    // Pan / pinch tracking
     private var lastTouchX: Float = 0f
     private var lastTouchY: Float = 0f
-    private var isPanning: Boolean = false
-    private var activePointerId: Int = MotionEvent.INVALID_POINTER_ID
-    private var multiTouchSuppressedStroke: Boolean = false
-    private var strokeMayCancelForPinch: Boolean = false
+    private var activePanPointerId: Int = MotionEvent.INVALID_POINTER_ID
+    private var multiTouchPanActive: Boolean = false
+    private var readDownX: Float = 0f
+    private var readDownY: Float = 0f
+    private var readMoved: Boolean = false
 
-    // Shape drawing preview
+    // Shape tool preview
     private var shapeStart: PointF? = null
     private var shapeCurrent: PointF? = null
 
@@ -109,8 +143,9 @@ class InkCanvasView(context: Context) : View(context) {
     private var lastDragWorldX: Float = 0f
     private var lastDragWorldY: Float = 0f
     private var eraserCursorWorld: PointF? = null
+    private var eraserPushedUndo: Boolean = false
 
-    // Region capture crop rectangle (in world coordinates)
+    // Region capture crop rectangle (world coordinates)
     private var cropStartWorld: PointF? = null
     private var cropCurrentWorld: PointF? = null
 
@@ -120,7 +155,7 @@ class InkCanvasView(context: Context) : View(context) {
 
     // Paints
     private val paperShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(45, 15, 23, 42)
+        color = Color.argb(46, 15, 23, 42)
         style = Paint.Style.FILL
     }
     private val overlayPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -144,18 +179,34 @@ class InkCanvasView(context: Context) : View(context) {
         pathEffect = DashPathEffect(floatArrayOf(14f, 10f), 0f)
     }
     private val eraserRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(160, 239, 68, 68)
+        color = Color.argb(180, 239, 68, 68)
         style = Paint.Style.STROKE
         strokeWidth = 2.5f
     }
     private val bitmapBlitPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
-    // Gesture & settle scheduling
+    // Gesture & settle timers
     private val uiHandler = Handler(Looper.getMainLooper())
     private val settleRunnable = Runnable {
         dryCacheDirty = true
         invalidate()
         notifyViewportSettled()
+    }
+    private val holdToShapeRunnable = Runnable {
+        if (!isDrawingStroke || !holdToShapeEnabled || heldPreviewShape != null) return@Runnable
+        if (!isInkDrawTool(drawingToolInFlight) || drawingToolInFlight == PenTool.HIGHLIGHTER) return@Runnable
+        val recognized = SmartInkRecognizer.recognizeHeldShape(
+            points = activePoints,
+            colorArgb = activeColorArgb,
+            strokeWidth = activeStrokeWidth,
+            opacity = activeOpacity
+        )
+        if (recognized != null) {
+            heldPreviewShape = recognized
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            listener?.onSmartActionFeedback("Figura perfecta detectada (${recognized.kind.label})")
+            invalidate()
+        }
     }
     private val laserFadeRunnable = object : Runnable {
         override fun run() {
@@ -172,16 +223,23 @@ class InkCanvasView(context: Context) : View(context) {
         context,
         object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
-                // Cancel tiny accidental wet stroke when a 2-finger pinch starts
-                if (isDrawingStroke && (strokeMayCancelForPinch || activePoints.size <= 6)) {
-                    isDrawingStroke = false
-                    activePoints.clear()
+                // Never let a palm pinch interrupt an active stylus stroke
+                if (drawingWithStylus) return false
+                if (isDrawingStroke) {
+                    val elapsed = SystemClock.uptimeMillis() - strokeDownTimeMs
+                    if (elapsed < 95L && strokeMovedPx < 22f) {
+                        cancelActiveStroke()
+                    } else {
+                        // Commit real stroke so drawn ink is NEVER lost!
+                        commitActiveStroke()
+                    }
                 }
-                multiTouchSuppressedStroke = true
+                multiTouchPanActive = true
                 return true
             }
 
             override fun onScale(detector: ScaleGestureDetector): Boolean {
+                if (drawingWithStylus) return false
                 val res = ZoomController.zoomAroundCentroid(
                     currentScale = canvasScale,
                     currentPanX = panX,
@@ -239,10 +297,22 @@ class InkCanvasView(context: Context) : View(context) {
     // Public state setters called from Compose AndroidView update block
     // -------------------------------------------------------------------------
 
-    fun bindPage(page: NotePage, resetView: Boolean) {
+    /**
+     * Generation-guarded page binding:
+     * Only replaces `currentPage` when switching pages, resetting view, or when ViewModel
+     * bumps [syncGeneration] for an external edit (undo/redo/photo/text/AI/clear).
+     * Local strokes committed inside this view are NEVER overwritten by stale recompositions!
+     */
+    fun bindPage(page: NotePage, syncGeneration: Long, resetView: Boolean) {
         val pageChanged = page.id != currentPage.id
+        val externalChange = syncGeneration != lastAppliedSyncGeneration
+        if (!resetView && !pageChanged && !externalChange) {
+            return
+        }
+        lastAppliedSyncGeneration = syncGeneration
         currentPage = page
         if (resetView || pageChanged) {
+            cancelActiveStroke()
             focusedPhotoId = null
             baseReferenceScale = ZoomController.DEFAULT_ZOOM_SCALE
             canvasScale = ZoomController.DEFAULT_ZOOM_SCALE
@@ -259,37 +329,60 @@ class InkCanvasView(context: Context) : View(context) {
         invalidate()
     }
 
+    fun setDeskBackgroundColor(colorArgb: Int) {
+        if (deskBackgroundColor != colorArgb) {
+            deskBackgroundColor = colorArgb
+            dryCacheDirty = true
+            invalidate()
+        }
+    }
+
     fun setPdfBitmaps(baseBitmap: Bitmap?, tileBitmap: Bitmap?, tileWorldRect: RectF?) {
-        pdfBaseBitmap = baseBitmap
-        pdfTileBitmap = tileBitmap
-        pdfTileWorldRect = tileWorldRect
-        dryCacheDirty = true
-        invalidate()
+        if (pdfBaseBitmap !== baseBitmap || pdfTileBitmap !== tileBitmap || pdfTileWorldRect != tileWorldRect) {
+            pdfBaseBitmap = baseBitmap
+            pdfTileBitmap = tileBitmap
+            pdfTileWorldRect = tileWorldRect
+            dryCacheDirty = true
+            invalidate()
+        }
     }
 
     fun setPhotoBitmapProvider(provider: (PhotoElement) -> Bitmap?) {
         photoBitmapProvider = provider
-        dryCacheDirty = true
-        invalidate()
     }
 
     fun updateToolConfig(
         tool: PenTool,
         colorArgb: Long,
         strokeWidth: Float,
+        opacity: Float,
+        eraserWidth: Float,
         shapeKind: ShapeKind,
         handwritingEnabled: Boolean,
         stylusOnly: Boolean,
-        captureMode: Boolean
+        captureMode: Boolean,
+        stabilizationLevel: Float,
+        holdToShapeEnabled: Boolean,
+        scribbleToEraseEnabled: Boolean,
+        autoStraightHighlighter: Boolean,
+        eraseHighlighterOnly: Boolean
     ) {
         val toolChanged = activeTool != tool
         activeTool = tool
         activeColorArgb = colorArgb
-        activeStrokeWidth = strokeWidth
+        activeStrokeWidth = strokeWidth.coerceIn(1f, 64f)
+        activeOpacity = opacity.coerceIn(0.15f, 1.0f)
+        activeEraserWidth = eraserWidth.coerceIn(10f, 90f)
         activeShapeKind = shapeKind
         isHandwritingEnabled = handwritingEnabled
         stylusOnlyMode = stylusOnly
         isCaptureMode = captureMode
+        this.stabilizationLevel = stabilizationLevel.coerceIn(0f, 1f)
+        this.holdToShapeEnabled = holdToShapeEnabled
+        this.scribbleToEraseEnabled = scribbleToEraseEnabled
+        this.autoStraightHighlighter = autoStraightHighlighter
+        this.eraseHighlighterOnly = eraseHighlighterOnly
+
         if (toolChanged && tool != PenTool.LASSO && selectedIds.isNotEmpty()) {
             selectedIds.clear()
             listener?.onSelectionChanged(0)
@@ -454,18 +547,20 @@ class InkCanvasView(context: Context) : View(context) {
     }
 
     // -------------------------------------------------------------------------
-    // Dual-Layer Hardware-Accelerated Rendering
+    // Hardware-Accelerated Dual-Layer Rendering
     // -------------------------------------------------------------------------
 
     private fun rebuildDryCache() {
-        val bmp = dryCacheBitmap ?: return
+        if (width <= 0 || height <= 0) return
+        val bmp = dryCacheBitmap ?: Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also {
+            dryCacheBitmap = it
+        }
         val cacheCanvas = Canvas(bmp)
-        cacheCanvas.drawColor(Color.parseColor("#E5E9F2"))
+        cacheCanvas.drawColor(deskBackgroundColor)
 
         cacheCanvas.save()
         applyWorldTransform(cacheCanvas, canvasScale, panX, panY)
 
-        // Subtle GoodNotes paper drop shadow
         val shadowOffset = 8f / canvasScale.coerceAtLeast(1f)
         cacheCanvas.drawRect(
             shadowOffset,
@@ -475,21 +570,18 @@ class InkCanvasView(context: Context) : View(context) {
             paperShadowPaint
         )
 
-        // Paper template or base PDF page
         PaperRenderer.drawPageBackground(
             canvas = cacheCanvas,
             page = currentPage,
             pdfBaseBitmap = pdfBaseBitmap
         )
 
-        // High-resolution zoomed PDF tile (keeps PDFs razor-sharp all the way to 950%!)
         val tile = pdfTileBitmap
         val tileRect = pdfTileWorldRect
         if (tile != null && !tile.isRecycled && tileRect != null && currentPage.pdfPageIndex != null) {
             cacheCanvas.drawBitmap(tile, null, tileRect, bitmapBlitPaint)
         }
 
-        // Vector ink, highlighters, shapes, text boxes, photos
         PaperRenderer.drawPageElements(
             canvas = cacheCanvas,
             page = currentPage,
@@ -523,8 +615,7 @@ class InkCanvasView(context: Context) : View(context) {
             if (!isTransforming) {
                 canvas.drawBitmap(cache, 0f, 0f, null)
             } else {
-                // Fast GPU-transformed preview blit during active pinch/pan at 120fps
-                canvas.drawColor(Color.parseColor("#E5E9F2"))
+                canvas.drawColor(deskBackgroundColor)
                 val ratio = canvasScale / cachedScale.coerceAtLeast(0.01f)
                 val cx = width / 2f
                 val cy = height / 2f
@@ -541,15 +632,19 @@ class InkCanvasView(context: Context) : View(context) {
         canvas.save()
         applyWorldTransform(canvas, canvasScale, panX, panY)
 
-        if (isDrawingStroke && activePoints.isNotEmpty()) {
-            val predicted = computePredictedWorldPoint()
+        val previewShape = heldPreviewShape
+        if (previewShape != null) {
+            PaperRenderer.drawShape(canvas, previewShape)
+        } else if (isDrawingStroke && activePoints.isNotEmpty()) {
+            val predicted = if (drawingWithStylus) computePredictedWorldPoint() else null
             PaperRenderer.drawPoints(
                 canvas = canvas,
                 points = activePoints,
-                tool = activeTool,
+                tool = drawingToolInFlight,
                 colorArgb = activeColorArgb.toInt(),
                 baseWidth = activeStrokeWidth,
-                isHighlighter = activeTool == PenTool.HIGHLIGHTER,
+                opacity = activeOpacity,
+                isHighlighter = drawingToolInFlight == PenTool.HIGHLIGHTER,
                 predictedTip = predicted
             )
         }
@@ -566,7 +661,8 @@ class InkCanvasView(context: Context) : View(context) {
                     endX = sCurr.x,
                     endY = sCurr.y,
                     colorArgb = activeColorArgb,
-                    strokeWidth = activeStrokeWidth
+                    strokeWidth = activeStrokeWidth,
+                    opacity = activeOpacity
                 )
             )
         }
@@ -581,7 +677,12 @@ class InkCanvasView(context: Context) : View(context) {
         }
 
         eraserCursorWorld?.let { pt ->
-            val r = (activeStrokeWidth * 3.2f).coerceIn(18f, 65f)
+            val r = activeEraserWidth
+            eraserRingPaint.color = if (eraseHighlighterOnly) {
+                Color.argb(190, 245, 158, 11)
+            } else {
+                Color.argb(180, 239, 68, 68)
+            }
             eraserRingPaint.strokeWidth = 2.5f / canvasScale.coerceAtLeast(0.5f)
             canvas.drawCircle(pt.x, pt.y, r, eraserRingPaint)
         }
@@ -604,7 +705,6 @@ class InkCanvasView(context: Context) : View(context) {
 
         canvas.restore()
 
-        // Region capture crop rectangle overlay
         val cStart = cropStartWorld
         val cCurr = cropCurrentWorld
         if (isCaptureMode && cStart != null && cCurr != null) {
@@ -616,7 +716,6 @@ class InkCanvasView(context: Context) : View(context) {
                     max(cStart.y, cCurr.y)
                 )
             )
-            // Shade outside capture box
             canvas.drawRect(0f, 0f, width.toFloat(), rect.top, cropShadePaint)
             canvas.drawRect(0f, rect.bottom, width.toFloat(), height.toFloat(), cropShadePaint)
             canvas.drawRect(0f, rect.top, rect.left, rect.bottom, cropShadePaint)
@@ -644,51 +743,106 @@ class InkCanvasView(context: Context) : View(context) {
         val p = predEvent.getPressure(0).coerceIn(0.15f, 1.0f)
         predEvent.recycle()
         val last = activePoints.lastOrNull()
-        // Reject wild jump predictions
         if (last != null && hypot((wp.x - last.x).toDouble(), (wp.y - last.y).toDouble()) > 120.0) {
             return null
         }
         return StrokePoint(wp.x, wp.y, pressure = p)
     }
 
+    private fun isInkDrawTool(tool: PenTool): Boolean = when (tool) {
+        PenTool.FOUNTAIN_PEN,
+        PenTool.BALLPOINT_PEN,
+        PenTool.CALLIGRAPHY_PEN,
+        PenTool.BRUSH_PEN,
+        PenTool.PENCIL,
+        PenTool.HIGHLIGHTER -> true
+        else -> false
+    }
+
+    private fun isStylusToolType(toolType: Int): Boolean =
+        toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER
+
     // -------------------------------------------------------------------------
-    // Touch & Stylus Dispatch (Low-Latency Unbuffered + Palm Rejection)
+    // Bulletproof Multi-Pointer Touch & Stylus Dispatch
     // -------------------------------------------------------------------------
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        val toolType = event.getToolType(0)
-        val isStylus = toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER
-        if (isStylus && event.actionMasked == MotionEvent.ACTION_DOWN) {
-            requestUnbufferedDispatch(event)
-        }
-
-        // Feed predictor for stylus / active drawing
-        if (isHandwritingEnabled && (!stylusOnlyMode || isStylus)) {
-            runCatching { predictor?.record(event) }
-        }
-
-        // Region capture mode takes top priority
         if (isCaptureMode) {
             return handleCaptureTouch(event)
         }
 
-        // Two-finger pinch zoom always works cleanly
+        val action = event.actionMasked
+        val actionIdx = event.actionIndex
+        val actionPointerId = event.getPointerId(actionIdx)
+        val actionToolType = event.getToolType(actionIdx)
+
+        // 1. PRIORITY: If a STYLUS or HARDWARE ERASER touches down (even if a palm landed first!),
+        //    immediately lock drawingPointerId to the stylus and ignore all palm fingers!
+        if (isHandwritingEnabled && (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) &&
+            isStylusToolType(actionToolType)
+        ) {
+            requestUnbufferedDispatch(event)
+            multiTouchPanActive = false
+            drawingWithStylus = true
+            drawingPointerId = actionPointerId
+            val isHwEraser = actionToolType == MotionEvent.TOOL_TYPE_ERASER ||
+                (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
+            drawingToolInFlight = if (isHwEraser) PenTool.ERASER_STROKE else activeTool
+            runCatching { predictor?.record(event) }
+            startPointerToolAction(event, actionIdx, drawingToolInFlight)
+            return true
+        }
+
+        // 2. While a stylus stroke is active, track ONLY drawingPointerId (palm touches ignored!)
+        if (drawingWithStylus && drawingPointerId != MotionEvent.INVALID_POINTER_ID) {
+            when (action) {
+                MotionEvent.ACTION_MOVE -> {
+                    val idx = event.findPointerIndex(drawingPointerId)
+                    if (idx >= 0) {
+                        runCatching { predictor?.record(event) }
+                        movePointerToolAction(event, idx, drawingToolInFlight)
+                    }
+                }
+                MotionEvent.ACTION_POINTER_UP -> {
+                    if (actionPointerId == drawingPointerId) {
+                        val idx = event.findPointerIndex(drawingPointerId).takeIf { it >= 0 } ?: actionIdx
+                        finishPointerToolAction(event, idx, drawingToolInFlight)
+                        releaseDrawingPointer()
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    val idx = event.findPointerIndex(drawingPointerId).takeIf { it >= 0 } ?: 0
+                    finishPointerToolAction(event, idx, drawingToolInFlight)
+                    releaseDrawingPointer()
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    cancelActiveStroke()
+                    releaseDrawingPointer()
+                }
+            }
+            return true
+        }
+
+        // 3. No active stylus stroke: allow 2-finger pinch-zoom & pan cleanly
         scaleDetector.onTouchEvent(event)
 
-        if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN && event.pointerCount >= 2) {
-            if (isDrawingStroke && (strokeMayCancelForPinch || activePoints.size <= 8)) {
-                isDrawingStroke = false
-                activePoints.clear()
-                invalidate()
+        if (action == MotionEvent.ACTION_POINTER_DOWN && event.pointerCount >= 2 && !drawingWithStylus) {
+            if (isDrawingStroke) {
+                val elapsed = SystemClock.uptimeMillis() - strokeDownTimeMs
+                if (elapsed < 95L && strokeMovedPx < 22f) {
+                    cancelActiveStroke()
+                } else {
+                    commitActiveStroke()
+                }
+                releaseDrawingPointer()
             }
-            multiTouchSuppressedStroke = true
-            isPanning = true
+            multiTouchPanActive = true
             lastTouchX = (event.getX(0) + event.getX(1)) / 2f
             lastTouchY = (event.getY(0) + event.getY(1)) / 2f
             return true
         }
 
-        if (event.actionMasked == MotionEvent.ACTION_MOVE && event.pointerCount >= 2 && !scaleDetector.isInProgress) {
+        if (action == MotionEvent.ACTION_MOVE && event.pointerCount >= 2 && !scaleDetector.isInProgress) {
             val midX = (event.getX(0) + event.getX(1)) / 2f
             val midY = (event.getY(0) + event.getY(1)) / 2f
             val dx = midX - lastTouchX
@@ -706,31 +860,447 @@ class InkCanvasView(context: Context) : View(context) {
             return true
         }
 
-        // Handwriting disabled OR finger in stylus-only mode => smooth pan & photo tap
-        val shouldPanInsteadOfWrite = !isHandwritingEnabled || (stylusOnlyMode && !isStylus)
-        if (shouldPanInsteadOfWrite || multiTouchSuppressedStroke) {
+        // Read / Pan mode OR finger in stylus-only mode
+        if (!isHandwritingEnabled || stylusOnlyMode || multiTouchPanActive) {
             return handleReadPanTouch(event)
         }
 
-        // Auto-switch to stroke eraser if hardware stylus eraser end or barrel button held
-        val isHardwareEraser = toolType == MotionEvent.TOOL_TYPE_ERASER ||
-            (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
-        val effectiveTool = if (isHardwareEraser) PenTool.ERASER_STROKE else activeTool
-
-        return when (effectiveTool) {
-            PenTool.FOUNTAIN_PEN,
-            PenTool.BALLPOINT_PEN,
-            PenTool.BRUSH_PEN,
-            PenTool.HIGHLIGHTER -> handleInkTouch(event, effectiveTool)
-
-            PenTool.ERASER_STROKE,
-            PenTool.ERASER_AREA -> handleEraserTouch(event, effectiveTool == PenTool.ERASER_STROKE)
-
-            PenTool.SHAPES -> handleShapeTouch(event)
-            PenTool.LASSO -> handleLassoTouch(event)
-            PenTool.TEXT_BOX -> handleTextBoxTap(event)
-            PenTool.LASER_POINTER -> handleLaserTouch(event)
+        // 4. Finger writing/tool mode (single pointer tracked safely by ID)
+        when (action) {
+            MotionEvent.ACTION_DOWN -> {
+                drawingWithStylus = false
+                drawingPointerId = actionPointerId
+                drawingToolInFlight = activeTool
+                startPointerToolAction(event, actionIdx, drawingToolInFlight)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val idx = event.findPointerIndex(drawingPointerId)
+                if (idx >= 0) {
+                    movePointerToolAction(event, idx, drawingToolInFlight)
+                }
+            }
+            MotionEvent.ACTION_UP -> {
+                val idx = event.findPointerIndex(drawingPointerId).takeIf { it >= 0 } ?: 0
+                finishPointerToolAction(event, idx, drawingToolInFlight)
+                releaseDrawingPointer()
+                multiTouchPanActive = false
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                if (actionPointerId == drawingPointerId) {
+                    finishPointerToolAction(event, actionIdx, drawingToolInFlight)
+                    releaseDrawingPointer()
+                }
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                cancelActiveStroke()
+                releaseDrawingPointer()
+                multiTouchPanActive = false
+            }
         }
+        return true
+    }
+
+    private fun releaseDrawingPointer() {
+        drawingPointerId = MotionEvent.INVALID_POINTER_ID
+        drawingWithStylus = false
+    }
+
+    private fun startPointerToolAction(event: MotionEvent, idx: Int, tool: PenTool) {
+        when {
+            isInkDrawTool(tool) -> beginInkStroke(event, idx, tool)
+            tool == PenTool.ERASER_STROKE || tool == PenTool.ERASER_AREA -> beginEraser(event, idx, tool == PenTool.ERASER_STROKE)
+            tool == PenTool.SHAPES -> beginShape(event, idx)
+            tool == PenTool.LASSO -> beginLasso(event, idx)
+            tool == PenTool.LASER_POINTER -> addLaserAt(event.getX(idx), event.getY(idx))
+            else -> Unit
+        }
+    }
+
+    private fun movePointerToolAction(event: MotionEvent, idx: Int, tool: PenTool) {
+        when {
+            isInkDrawTool(tool) -> extendInkStroke(event, idx)
+            tool == PenTool.ERASER_STROKE || tool == PenTool.ERASER_AREA -> moveEraser(event, idx, tool == PenTool.ERASER_STROKE)
+            tool == PenTool.SHAPES -> {
+                shapeCurrent = screenToWorld(event.getX(idx), event.getY(idx))
+                invalidate()
+            }
+            tool == PenTool.LASSO -> moveLasso(event, idx)
+            tool == PenTool.LASER_POINTER -> addLaserAt(event.getX(idx), event.getY(idx))
+            else -> Unit
+        }
+    }
+
+    private fun finishPointerToolAction(event: MotionEvent, idx: Int, tool: PenTool) {
+        when {
+            isInkDrawTool(tool) -> commitActiveStroke()
+            tool == PenTool.ERASER_STROKE || tool == PenTool.ERASER_AREA -> {
+                eraserCursorWorld = null
+                invalidate()
+            }
+            tool == PenTool.SHAPES -> finishShape(event, idx)
+            tool == PenTool.LASSO -> finishLasso(event, idx)
+            tool == PenTool.TEXT_BOX -> {
+                val wp = screenToWorld(event.getX(idx), event.getY(idx))
+                val existing = findTextBoxAt(wp.x, wp.y)
+                listener?.onRequestTextBoxAt(
+                    existing?.x ?: wp.x.coerceIn(24f, currentPage.width - 260f),
+                    existing?.y ?: wp.y.coerceIn(24f, currentPage.height - 120f),
+                    existing
+                )
+            }
+            else -> Unit
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Ink Drawing + Stabilization + Hold-to-Shape + Scribble-to-Erase
+    // -------------------------------------------------------------------------
+
+    private fun beginInkStroke(event: MotionEvent, idx: Int, tool: PenTool) {
+        uiHandler.removeCallbacks(holdToShapeRunnable)
+        heldPreviewShape = null
+        activePoints.clear()
+        strokeDownTimeMs = SystemClock.uptimeMillis()
+        strokeDownScreenX = event.getX(idx)
+        strokeDownScreenY = event.getY(idx)
+        holdAnchorScreenX = strokeDownScreenX
+        holdAnchorScreenY = strokeDownScreenY
+        strokeMovedPx = 0f
+        isDrawingStroke = true
+
+        val wp = screenToWorld(strokeDownScreenX, strokeDownScreenY)
+        val firstPt = StrokePoint(
+            x = wp.x,
+            y = wp.y,
+            pressure = event.getPressure(idx).coerceIn(0.15f, 1.0f),
+            timestampDeltaMs = 0
+        )
+        lastLiveWorldPoint = firstPt
+        activePoints.add(firstPt)
+        invalidate()
+    }
+
+    private fun extendInkStroke(event: MotionEvent, idx: Int) {
+        if (!isDrawingStroke) return
+        val now = SystemClock.uptimeMillis()
+
+        // If Hold-to-Shape already snapped, allow adjusting line/arrow/shape endpoint seamlessly
+        val preview = heldPreviewShape
+        if (preview != null) {
+            val wp = screenToWorld(event.getX(idx), event.getY(idx))
+            if (preview.kind == ShapeKind.LINE || preview.kind == ShapeKind.ARROW) {
+                heldPreviewShape = preview.copy(endX = wp.x, endY = wp.y)
+                invalidate()
+            }
+            return
+        }
+
+        // Read historical batched samples strictly for pointer index [idx] (NEVER hardcoded 0!)
+        for (h in 0 until event.historySize) {
+            val hx = event.getHistoricalX(idx, h)
+            val hy = event.getHistoricalY(idx, h)
+            val hwp = screenToWorld(hx, hy)
+            val dt = (event.getHistoricalEventTime(h) - strokeDownTimeMs).toInt().coerceAtLeast(0)
+            val rawPt = StrokePoint(
+                x = hwp.x,
+                y = hwp.y,
+                pressure = event.getHistoricalPressure(idx, h).coerceIn(0.15f, 1.0f),
+                timestampDeltaMs = dt
+            )
+            val stabilized = SmartInkRecognizer.stabilizeLivePoint(lastLiveWorldPoint, rawPt, stabilizationLevel)
+            lastLiveWorldPoint = stabilized
+            activePoints.add(stabilized)
+        }
+
+        val sx = event.getX(idx)
+        val sy = event.getY(idx)
+        strokeMovedPx = max(strokeMovedPx, hypot((sx - strokeDownScreenX).toDouble(), (sy - strokeDownScreenY).toDouble()).toFloat())
+
+        val wp = screenToWorld(sx, sy)
+        val dt = (now - strokeDownTimeMs).toInt().coerceAtLeast(0)
+        val rawPt = StrokePoint(
+            x = wp.x,
+            y = wp.y,
+            pressure = event.getPressure(idx).coerceIn(0.15f, 1.0f),
+            timestampDeltaMs = dt
+        )
+        val stabilized = SmartInkRecognizer.stabilizeLivePoint(lastLiveWorldPoint, rawPt, stabilizationLevel)
+        lastLiveWorldPoint = stabilized
+        activePoints.add(stabilized)
+
+        // Reset Hold-to-Shape countdown while the tip moves > 10px from anchor
+        if (holdToShapeEnabled && drawingToolInFlight != PenTool.HIGHLIGHTER) {
+            val movedFromAnchor = hypot((sx - holdAnchorScreenX).toDouble(), (sy - holdAnchorScreenY).toDouble()).toFloat()
+            if (movedFromAnchor > 10f) {
+                holdAnchorScreenX = sx
+                holdAnchorScreenY = sy
+                uiHandler.removeCallbacks(holdToShapeRunnable)
+                uiHandler.postDelayed(holdToShapeRunnable, 420L)
+            }
+        }
+
+        invalidate()
+    }
+
+    private fun commitActiveStroke() {
+        uiHandler.removeCallbacks(holdToShapeRunnable)
+        val snappedShape = heldPreviewShape
+        heldPreviewShape = null
+
+        if (snappedShape != null) {
+            val updated = currentPage.copy(shapes = currentPage.shapes + snappedShape)
+            currentPage = updated
+            dryCacheDirty = true
+            listener?.onPageMutated(updated, pushUndo = true)
+            isDrawingStroke = false
+            activePoints.clear()
+            lastLiveWorldPoint = null
+            invalidate()
+            return
+        }
+
+        if (!isDrawingStroke || activePoints.isEmpty()) {
+            isDrawingStroke = false
+            return
+        }
+
+        val rawPoints = activePoints.toList()
+        isDrawingStroke = false
+        activePoints.clear()
+        lastLiveWorldPoint = null
+
+        // Check Scribble-to-Erase gesture before committing ink!
+        if (scribbleToEraseEnabled && drawingToolInFlight != PenTool.HIGHLIGHTER) {
+            val hitIds = SmartInkRecognizer.detectScribbleEraseTargets(
+                scribblePoints = rawPoints,
+                existingStrokes = currentPage.strokes,
+                eraseHighlighterOnly = eraseHighlighterOnly
+            )
+            if (hitIds.isNotEmpty()) {
+                val updated = currentPage.copy(
+                    strokes = currentPage.strokes.filterNot { hitIds.contains(it.id) }
+                )
+                currentPage = updated
+                dryCacheDirty = true
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                listener?.onSmartActionFeedback("Borrado con tachón (${hitIds.size} trazo(s))")
+                listener?.onPageMutated(updated, pushUndo = true)
+                invalidate()
+                return
+            }
+        }
+
+        // Apply post-stroke smoothing & optional highlighter auto-straightening
+        val finalPoints = if (drawingToolInFlight == PenTool.HIGHLIGHTER && autoStraightHighlighter) {
+            SmartInkRecognizer.straightenHighlighterIfStraight(rawPoints)
+        } else {
+            SmartInkRecognizer.smoothStrokePoints(rawPoints, stabilizationLevel)
+        }
+
+        val stroke = InkStroke(
+            tool = drawingToolInFlight,
+            colorArgb = activeColorArgb,
+            baseWidth = activeStrokeWidth,
+            opacity = activeOpacity,
+            isHighlighter = drawingToolInFlight == PenTool.HIGHLIGHTER,
+            points = finalPoints
+        )
+        val updated = currentPage.copy(strokes = currentPage.strokes + stroke)
+        currentPage = updated
+        // Always mark dry cache dirty so it redraws cleanly on this exact frame!
+        dryCacheDirty = true
+        listener?.onPageMutated(updated, pushUndo = true)
+        invalidate()
+    }
+
+    private fun cancelActiveStroke() {
+        uiHandler.removeCallbacks(holdToShapeRunnable)
+        heldPreviewShape = null
+        isDrawingStroke = false
+        activePoints.clear()
+        lastLiveWorldPoint = null
+        invalidate()
+    }
+
+    // -------------------------------------------------------------------------
+    // Eraser, Shapes, Lasso, Read/Pan, Region Capture & Laser
+    // -------------------------------------------------------------------------
+
+    private fun beginEraser(event: MotionEvent, idx: Int, wholeStroke: Boolean) {
+        val wp = screenToWorld(event.getX(idx), event.getY(idx))
+        eraserPushedUndo = false
+        eraserCursorWorld = wp
+        performErase(wp.x, wp.y, activeEraserWidth, wholeStroke)
+        invalidate()
+    }
+
+    private fun moveEraser(event: MotionEvent, idx: Int, wholeStroke: Boolean) {
+        val wp = screenToWorld(event.getX(idx), event.getY(idx))
+        eraserCursorWorld = wp
+        performErase(wp.x, wp.y, activeEraserWidth, wholeStroke)
+        invalidate()
+    }
+
+    private fun performErase(wx: Float, wy: Float, radius: Float, wholeStroke: Boolean) {
+        var changed = false
+        val newStrokes = mutableListOf<InkStroke>()
+        for (stroke in currentPage.strokes) {
+            val isHl = stroke.isHighlighter || stroke.tool == PenTool.HIGHLIGHTER
+            if (eraseHighlighterOnly && !isHl) {
+                newStrokes.add(stroke)
+                continue
+            }
+            val hit = stroke.points.any {
+                hypot((it.x - wx).toDouble(), (it.y - wy).toDouble()) <= radius + stroke.baseWidth * 0.5f
+            }
+            if (!hit) {
+                newStrokes.add(stroke)
+                continue
+            }
+            changed = true
+            if (!wholeStroke) {
+                val segments = mutableListOf<MutableList<StrokePoint>>()
+                var current = mutableListOf<StrokePoint>()
+                for (pt in stroke.points) {
+                    val d = hypot((pt.x - wx).toDouble(), (pt.y - wy).toDouble())
+                    if (d <= radius + stroke.baseWidth * 0.5f) {
+                        if (current.size >= 2) segments.add(current)
+                        current = mutableListOf()
+                    } else {
+                        current.add(pt)
+                    }
+                }
+                if (current.size >= 2) segments.add(current)
+                for (seg in segments) {
+                    newStrokes.add(stroke.copy(id = com.inknotes.tablet.model.newId(), points = seg))
+                }
+            }
+        }
+        val newShapes = if (wholeStroke && !eraseHighlighterOnly) {
+            currentPage.shapes.filterNot { shape ->
+                val near = distToSegment(wx, wy, shape.startX, shape.startY, shape.endX, shape.endY) <= radius
+                if (near) changed = true
+                near
+            }
+        } else {
+            currentPage.shapes
+        }
+        if (changed) {
+            val updated = currentPage.copy(strokes = newStrokes, shapes = newShapes)
+            currentPage = updated
+            dryCacheDirty = true
+            listener?.onPageMutated(updated, pushUndo = !eraserPushedUndo)
+            eraserPushedUndo = true
+        }
+    }
+
+    private fun beginShape(event: MotionEvent, idx: Int) {
+        val wp = screenToWorld(event.getX(idx), event.getY(idx))
+        shapeStart = wp
+        shapeCurrent = wp
+        invalidate()
+    }
+
+    private fun finishShape(event: MotionEvent, idx: Int) {
+        val start = shapeStart
+        val wp = screenToWorld(event.getX(idx), event.getY(idx))
+        if (start != null && hypot((wp.x - start.x).toDouble(), (wp.y - start.y).toDouble()) >= 12.0) {
+            val shape = ShapeElement(
+                kind = activeShapeKind,
+                startX = start.x,
+                startY = start.y,
+                endX = wp.x,
+                endY = wp.y,
+                colorArgb = activeColorArgb,
+                strokeWidth = activeStrokeWidth,
+                opacity = activeOpacity
+            )
+            val updated = currentPage.copy(shapes = currentPage.shapes + shape)
+            currentPage = updated
+            dryCacheDirty = true
+            listener?.onPageMutated(updated, pushUndo = true)
+        }
+        shapeStart = null
+        shapeCurrent = null
+        invalidate()
+    }
+
+    private fun beginLasso(event: MotionEvent, idx: Int) {
+        val wp = screenToWorld(event.getX(idx), event.getY(idx))
+        if (selectedIds.isNotEmpty() && isPointNearSelection(wp.x, wp.y)) {
+            isDraggingSelection = true
+            lastDragWorldX = wp.x
+            lastDragWorldY = wp.y
+        } else {
+            selectedIds.clear()
+            listener?.onSelectionChanged(0)
+            lassoPathPoints.clear()
+            lassoPathPoints.add(wp)
+            dryCacheDirty = true
+        }
+        invalidate()
+    }
+
+    private fun moveLasso(event: MotionEvent, idx: Int) {
+        val wp = screenToWorld(event.getX(idx), event.getY(idx))
+        if (isDraggingSelection) {
+            val dx = wp.x - lastDragWorldX
+            val dy = wp.y - lastDragWorldY
+            lastDragWorldX = wp.x
+            lastDragWorldY = wp.y
+            translateSelection(dx, dy)
+        } else {
+            lassoPathPoints.add(wp)
+        }
+        invalidate()
+    }
+
+    private fun finishLasso(event: MotionEvent, idx: Int) {
+        val wp = screenToWorld(event.getX(idx), event.getY(idx))
+        if (isDraggingSelection) {
+            isDraggingSelection = false
+            listener?.onPageMutated(currentPage, pushUndo = true)
+        } else if (lassoPathPoints.size >= 3) {
+            val minX = lassoPathPoints.minOf { it.x }
+            val maxX = lassoPathPoints.maxOf { it.x }
+            val minY = lassoPathPoints.minOf { it.y }
+            val maxY = lassoPathPoints.maxOf { it.y }
+            val bounds = RectF(minX, minY, maxX, maxY)
+            selectedIds.clear()
+            currentPage.strokes.forEach { s ->
+                if (s.points.any { bounds.contains(it.x, it.y) }) selectedIds.add(s.id)
+            }
+            currentPage.shapes.forEach { sh ->
+                if (bounds.contains(sh.startX, sh.startY) || bounds.contains(sh.endX, sh.endY)) {
+                    selectedIds.add(sh.id)
+                }
+            }
+            currentPage.textBoxes.forEach { tb ->
+                if (bounds.contains(tb.x + 20f, tb.y + 20f)) selectedIds.add(tb.id)
+            }
+            currentPage.photos.forEach { ph ->
+                val r = RectF(ph.x, ph.y, ph.x + ph.width, ph.y + ph.height)
+                if (RectF.intersects(bounds, r)) selectedIds.add(ph.id)
+            }
+            lassoPathPoints.clear()
+            dryCacheDirty = true
+            listener?.onSelectionChanged(selectedIds.size)
+        } else {
+            lassoPathPoints.clear()
+            val hitPhoto = findPhotoAt(wp.x, wp.y)
+            if (hitPhoto != null) {
+                listener?.onPhotoTapped(hitPhoto)
+            }
+        }
+        invalidate()
+    }
+
+    private fun addLaserAt(sx: Float, sy: Float) {
+        val wp = screenToWorld(sx, sy)
+        laserTrail.add(LaserPoint(wp.x, wp.y, SystemClock.uptimeMillis()))
+        uiHandler.removeCallbacks(laserFadeRunnable)
+        uiHandler.post(laserFadeRunnable)
+        invalidate()
     }
 
     private fun handleCaptureTouch(event: MotionEvent): Boolean {
@@ -767,24 +1337,19 @@ class InkCanvasView(context: Context) : View(context) {
         return true
     }
 
-    private var readDownX = 0f
-    private var readDownY = 0f
-    private var readMoved = false
-
     private fun handleReadPanTouch(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                activePointerId = event.getPointerId(0)
+                activePanPointerId = event.getPointerId(0)
                 lastTouchX = event.x
                 lastTouchY = event.y
                 readDownX = event.x
                 readDownY = event.y
                 readMoved = false
-                isPanning = true
             }
             MotionEvent.ACTION_MOVE -> {
                 if (event.pointerCount == 1 && !scaleDetector.isInProgress) {
-                    val idx = event.findPointerIndex(activePointerId)
+                    val idx = event.findPointerIndex(activePanPointerId)
                     if (idx >= 0) {
                         val x = event.getX(idx)
                         val y = event.getY(idx)
@@ -807,7 +1372,7 @@ class InkCanvasView(context: Context) : View(context) {
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                if (event.actionMasked == MotionEvent.ACTION_UP && !readMoved && !multiTouchSuppressedStroke) {
+                if (event.actionMasked == MotionEvent.ACTION_UP && !readMoved && !multiTouchPanActive) {
                     val wp = screenToWorld(event.x, event.y)
                     val hitPhoto = findPhotoAt(wp.x, wp.y)
                     if (hitPhoto != null) {
@@ -819,313 +1384,8 @@ class InkCanvasView(context: Context) : View(context) {
                         }
                     }
                 }
-                isPanning = false
-                multiTouchSuppressedStroke = false
-                activePointerId = MotionEvent.INVALID_POINTER_ID
-            }
-        }
-        return true
-    }
-
-    private fun handleInkTouch(event: MotionEvent, tool: PenTool): Boolean {
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                activePoints.clear()
-                strokeDownTimeMs = SystemClock.uptimeMillis()
-                strokeMayCancelForPinch = event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER
-                isDrawingStroke = true
-                val wp = screenToWorld(event.x, event.y)
-                activePoints.add(
-                    StrokePoint(
-                        x = wp.x,
-                        y = wp.y,
-                        pressure = event.pressure.coerceIn(0.15f, 1.0f),
-                        timestampDeltaMs = 0
-                    )
-                )
-                invalidate()
-            }
-            MotionEvent.ACTION_MOVE -> {
-                if (!isDrawingStroke) return true
-                val now = SystemClock.uptimeMillis()
-                if (now - strokeDownTimeMs > 120L) {
-                    strokeMayCancelForPinch = false
-                }
-                // Include ALL historical batched digitizer points for maximum smoothness!
-                for (h in 0 until event.historySize) {
-                    val hwp = screenToWorld(event.getHistoricalX(h), event.getHistoricalY(h))
-                    val dt = (event.getHistoricalEventTime(h) - strokeDownTimeMs).toInt().coerceAtLeast(0)
-                    activePoints.add(
-                        StrokePoint(
-                            x = hwp.x,
-                            y = hwp.y,
-                            pressure = event.getHistoricalPressure(h).coerceIn(0.15f, 1.0f),
-                            timestampDeltaMs = dt
-                        )
-                    )
-                }
-                val wp = screenToWorld(event.x, event.y)
-                val dt = (now - strokeDownTimeMs).toInt().coerceAtLeast(0)
-                activePoints.add(
-                    StrokePoint(
-                        x = wp.x,
-                        y = wp.y,
-                        pressure = event.pressure.coerceIn(0.15f, 1.0f),
-                        timestampDeltaMs = dt
-                    )
-                )
-                invalidate()
-            }
-            MotionEvent.ACTION_UP -> {
-                if (isDrawingStroke && activePoints.isNotEmpty()) {
-                    val stroke = InkStroke(
-                        tool = tool,
-                        colorArgb = activeColorArgb,
-                        baseWidth = activeStrokeWidth,
-                        isHighlighter = tool == PenTool.HIGHLIGHTER,
-                        points = activePoints.toList()
-                    )
-                    val updated = currentPage.copy(strokes = currentPage.strokes + stroke)
-                    currentPage = updated
-                    // Stamp directly onto cached bitmap if not transforming for instant dry handoff
-                    val cache = dryCacheBitmap
-                    if (cache != null && !cache.isRecycled && !dryCacheDirty) {
-                        val c = Canvas(cache)
-                        c.save()
-                        applyWorldTransform(c, canvasScale, panX, panY)
-                        if (stroke.isHighlighter) {
-                            dryCacheDirty = true // preserve proper z-order underneath opaque ink
-                        } else {
-                            PaperRenderer.drawStroke(c, stroke)
-                        }
-                        c.restore()
-                    } else {
-                        dryCacheDirty = true
-                    }
-                    listener?.onPageMutated(updated, pushUndo = true)
-                }
-                isDrawingStroke = false
-                activePoints.clear()
-                invalidate()
-            }
-            MotionEvent.ACTION_CANCEL -> {
-                isDrawingStroke = false
-                activePoints.clear()
-                invalidate()
-            }
-        }
-        return true
-    }
-
-    private var eraserPushedUndo = false
-
-    private fun handleEraserTouch(event: MotionEvent, eraseWholeStroke: Boolean): Boolean {
-        val wp = screenToWorld(event.x, event.y)
-        val radius = (activeStrokeWidth * 3.2f).coerceIn(18f, 65f)
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                eraserPushedUndo = false
-                eraserCursorWorld = wp
-                performErase(wp.x, wp.y, radius, eraseWholeStroke)
-                invalidate()
-            }
-            MotionEvent.ACTION_MOVE -> {
-                eraserCursorWorld = wp
-                performErase(wp.x, wp.y, radius, eraseWholeStroke)
-                invalidate()
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                eraserCursorWorld = null
-                invalidate()
-            }
-        }
-        return true
-    }
-
-    private fun performErase(wx: Float, wy: Float, radius: Float, wholeStroke: Boolean) {
-        var changed = false
-        val newStrokes = mutableListOf<InkStroke>()
-        for (stroke in currentPage.strokes) {
-            val hit = stroke.points.any {
-                hypot((it.x - wx).toDouble(), (it.y - wy).toDouble()) <= radius + stroke.baseWidth * 0.5f
-            }
-            if (!hit) {
-                newStrokes.add(stroke)
-                continue
-            }
-            changed = true
-            if (!wholeStroke) {
-                // Split stroke cleanly around erased zone
-                val segments = mutableListOf<MutableList<StrokePoint>>()
-                var current = mutableListOf<StrokePoint>()
-                for (pt in stroke.points) {
-                    val d = hypot((pt.x - wx).toDouble(), (pt.y - wy).toDouble())
-                    if (d <= radius + stroke.baseWidth * 0.5f) {
-                        if (current.size >= 2) segments.add(current)
-                        current = mutableListOf()
-                    } else {
-                        current.add(pt)
-                    }
-                }
-                if (current.size >= 2) segments.add(current)
-                for (seg in segments) {
-                    newStrokes.add(stroke.copy(id = com.inknotes.tablet.model.newId(), points = seg))
-                }
-            }
-        }
-        val newShapes = if (wholeStroke) {
-            currentPage.shapes.filterNot { shape ->
-                val near = distToSegment(wx, wy, shape.startX, shape.startY, shape.endX, shape.endY) <= radius
-                if (near) changed = true
-                near
-            }
-        } else {
-            currentPage.shapes
-        }
-        if (changed) {
-            val updated = currentPage.copy(strokes = newStrokes, shapes = newShapes)
-            currentPage = updated
-            dryCacheDirty = true
-            listener?.onPageMutated(updated, pushUndo = !eraserPushedUndo)
-            eraserPushedUndo = true
-        }
-    }
-
-    private fun handleShapeTouch(event: MotionEvent): Boolean {
-        val wp = screenToWorld(event.x, event.y)
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                shapeStart = wp
-                shapeCurrent = wp
-                invalidate()
-            }
-            MotionEvent.ACTION_MOVE -> {
-                shapeCurrent = wp
-                invalidate()
-            }
-            MotionEvent.ACTION_UP -> {
-                val start = shapeStart
-                if (start != null && hypot((wp.x - start.x).toDouble(), (wp.y - start.y).toDouble()) >= 12.0) {
-                    val shape = ShapeElement(
-                        kind = activeShapeKind,
-                        startX = start.x,
-                        startY = start.y,
-                        endX = wp.x,
-                        endY = wp.y,
-                        colorArgb = activeColorArgb,
-                        strokeWidth = activeStrokeWidth
-                    )
-                    val updated = currentPage.copy(shapes = currentPage.shapes + shape)
-                    currentPage = updated
-                    dryCacheDirty = true
-                    listener?.onPageMutated(updated, pushUndo = true)
-                }
-                shapeStart = null
-                shapeCurrent = null
-                invalidate()
-            }
-            MotionEvent.ACTION_CANCEL -> {
-                shapeStart = null
-                shapeCurrent = null
-                invalidate()
-            }
-        }
-        return true
-    }
-
-    private fun handleLassoTouch(event: MotionEvent): Boolean {
-        val wp = screenToWorld(event.x, event.y)
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                if (selectedIds.isNotEmpty() && isPointNearSelection(wp.x, wp.y)) {
-                    isDraggingSelection = true
-                    lastDragWorldX = wp.x
-                    lastDragWorldY = wp.y
-                } else {
-                    selectedIds.clear()
-                    listener?.onSelectionChanged(0)
-                    lassoPathPoints.clear()
-                    lassoPathPoints.add(wp)
-                    dryCacheDirty = true
-                }
-                invalidate()
-            }
-            MotionEvent.ACTION_MOVE -> {
-                if (isDraggingSelection) {
-                    val dx = wp.x - lastDragWorldX
-                    val dy = wp.y - lastDragWorldY
-                    lastDragWorldX = wp.x
-                    lastDragWorldY = wp.y
-                    translateSelection(dx, dy)
-                } else {
-                    lassoPathPoints.add(wp)
-                }
-                invalidate()
-            }
-            MotionEvent.ACTION_UP -> {
-                if (isDraggingSelection) {
-                    isDraggingSelection = false
-                    listener?.onPageMutated(currentPage, pushUndo = true)
-                } else if (lassoPathPoints.size >= 3) {
-                    val minX = lassoPathPoints.minOf { it.x }
-                    val maxX = lassoPathPoints.maxOf { it.x }
-                    val minY = lassoPathPoints.minOf { it.y }
-                    val maxY = lassoPathPoints.maxOf { it.y }
-                    val bounds = RectF(minX, minY, maxX, maxY)
-                    selectedIds.clear()
-                    currentPage.strokes.forEach { s ->
-                        if (s.points.any { bounds.contains(it.x, it.y) }) selectedIds.add(s.id)
-                    }
-                    currentPage.shapes.forEach { sh ->
-                        if (bounds.contains(sh.startX, sh.startY) || bounds.contains(sh.endX, sh.endY)) {
-                            selectedIds.add(sh.id)
-                        }
-                    }
-                    currentPage.textBoxes.forEach { tb ->
-                        if (bounds.contains(tb.x + 20f, tb.y + 20f)) selectedIds.add(tb.id)
-                    }
-                    currentPage.photos.forEach { ph ->
-                        val r = RectF(ph.x, ph.y, ph.x + ph.width, ph.y + ph.height)
-                        if (RectF.intersects(bounds, r)) selectedIds.add(ph.id)
-                    }
-                    lassoPathPoints.clear()
-                    dryCacheDirty = true
-                    listener?.onSelectionChanged(selectedIds.size)
-                } else {
-                    // Single tap in Lasso selects photo/textbox cleanly
-                    lassoPathPoints.clear()
-                    val hitPhoto = findPhotoAt(wp.x, wp.y)
-                    if (hitPhoto != null) {
-                        listener?.onPhotoTapped(hitPhoto)
-                    }
-                }
-                invalidate()
-            }
-        }
-        return true
-    }
-
-    private fun handleTextBoxTap(event: MotionEvent): Boolean {
-        if (event.actionMasked == MotionEvent.ACTION_UP) {
-            val wp = screenToWorld(event.x, event.y)
-            val existing = findTextBoxAt(wp.x, wp.y)
-            listener?.onRequestTextBoxAt(
-                existing?.x ?: wp.x.coerceIn(24f, currentPage.width - 260f),
-                existing?.y ?: wp.y.coerceIn(24f, currentPage.height - 120f),
-                existing
-            )
-        }
-        return true
-    }
-
-    private fun handleLaserTouch(event: MotionEvent): Boolean {
-        val wp = screenToWorld(event.x, event.y)
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
-                laserTrail.add(LaserPoint(wp.x, wp.y, SystemClock.uptimeMillis()))
-                uiHandler.removeCallbacks(laserFadeRunnable)
-                uiHandler.post(laserFadeRunnable)
-                invalidate()
+                multiTouchPanActive = false
+                activePanPointerId = MotionEvent.INVALID_POINTER_ID
             }
         }
         return true
@@ -1162,6 +1422,7 @@ class InkCanvasView(context: Context) : View(context) {
             shapes = currentPage.shapes.map { sh ->
                 if (selectedIds.contains(sh.id)) sh.copy(
                     startX = sh.startX + dx, startY = sh.startY + dy,
+                    midX = sh.midX?.plus(dx), midY = sh.midY?.plus(dy),
                     endX = sh.endX + dx, endY = sh.endY + dy
                 ) else sh
             },
@@ -1191,8 +1452,6 @@ class InkCanvasView(context: Context) : View(context) {
         val lenSq = dx * dx + dy * dy
         if (lenSq == 0f) return hypot((px - x1).toDouble(), (py - y1).toDouble()).toFloat()
         val t = (((px - x1) * dx + (py - y1) * dy) / lenSq).coerceIn(0f, 1f)
-        val cx = x1 + t * dx
-        val cy = y1 + t * dy
-        return hypot((px - cx).toDouble(), (py - cy).toDouble()).toFloat()
+        return hypot((px - (x1 + t * dx)).toDouble(), (py - (y1 + t * dy)).toDouble()).toFloat()
     }
 }

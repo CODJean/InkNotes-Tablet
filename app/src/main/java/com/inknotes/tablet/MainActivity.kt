@@ -54,6 +54,7 @@ import com.inknotes.tablet.ui.dialogs.RegionCaptureResultDialog
 import com.inknotes.tablet.ui.dialogs.SecuritySettingsDialog
 import com.inknotes.tablet.ui.dialogs.SettingsDialog
 import com.inknotes.tablet.ui.dialogs.TextBoxEditDialog
+import com.inknotes.tablet.ui.editor.AppStylePickerDialog
 import com.inknotes.tablet.ui.editor.NotebookEditorScreen
 import com.inknotes.tablet.ui.library.LibraryScreen
 import com.inknotes.tablet.ui.theme.InkNotesTheme
@@ -90,8 +91,8 @@ class MainActivity : FragmentActivity() {
         }
 
         setContent {
-            InkNotesTheme {
-                val state by viewModel.uiState.collectAsState()
+            val state by viewModel.uiState.collectAsState()
+            InkNotesTheme(visualStyle = state.settings.visualStyle) {
                 val snackbarHostState = remember { SnackbarHostState() }
                 val scope = rememberCoroutineScope()
                 val biometricReady = remember { AppSecurityManager.canUseBiometrics(this@MainActivity) }
@@ -117,6 +118,7 @@ class MainActivity : FragmentActivity() {
                 var showSettingsDialog by remember { mutableStateOf(false) }
                 var showSecurityDialog by remember { mutableStateOf(false) }
                 var showGoogleAccountDialog by remember { mutableStateOf(false) }
+                var showStylePickerDialog by remember { mutableStateOf(false) }
                 var showDriveSyncDialog by remember { mutableStateOf(false) }
                 var pendingGoogleEmail by remember { mutableStateOf("") }
                 var pendingGoogleName by remember { mutableStateOf("") }
@@ -375,8 +377,20 @@ class MainActivity : FragmentActivity() {
                                 onToggleStylusOnly = viewModel::toggleStylusOnly,
                                 onSelectTool = viewModel::selectTool,
                                 onSelectColor = viewModel::selectColor,
+                                onAddCustomColor = viewModel::addCustomColor,
+                                onRemoveCustomColor = viewModel::removeCustomColor,
                                 onSelectStrokeWidth = viewModel::selectStrokeWidth,
+                                onSelectOpacity = viewModel::selectOpacity,
+                                onSelectEraserWidth = viewModel::selectEraserWidth,
+                                onApplyPreset = viewModel::applyBrushPreset,
+                                onSaveFavoritePreset = viewModel::saveCurrentAsBrushPreset,
                                 onSelectShapeKind = viewModel::selectShapeKind,
+                                onStabilizationChange = viewModel::updateStabilizationLevel,
+                                onToggleHoldToShape = viewModel::updateHoldToShape,
+                                onToggleScribbleToErase = viewModel::updateScribbleToErase,
+                                onToggleAutoStraightHighlighter = viewModel::updateAutoStraightHighlighter,
+                                onToggleEraseHighlighterOnly = viewModel::updateEraseHighlighterOnly,
+                                onClearPageInk = viewModel::clearActivePageInk,
                                 onToggleCaptureMode = viewModel::setCaptureMode,
                                 onRequestTakePhoto = ::launchCameraCapture,
                                 onRequestPickPhoto = {
@@ -398,8 +412,9 @@ class MainActivity : FragmentActivity() {
                                     state.activeTab?.meta?.let { viewModel.toggleNotebookNotionAutoSync(it) }
                                 },
                                 onOpenGoogleAccount = { showGoogleAccountDialog = true },
+                                onOpenStylePicker = { showStylePickerDialog = true },
                                 onOpenSettings = { showSettingsDialog = true },
-                                onPageMutated = viewModel::onPageMutated,
+                                onPageMutated = { page, pushUndo -> viewModel.onPageMutated(page, pushUndo, fromCanvas = true) },
                                 onZoomChanged = viewModel::onZoomChanged,
                                 onRequestTextBoxAt = { x, y, existing ->
                                     pendingTextBoxRequest = Triple(x, y, existing)
@@ -408,6 +423,7 @@ class MainActivity : FragmentActivity() {
                                 onRegionCaptured = viewModel::captureRegion,
                                 onViewportSettled = viewModel::onViewportSettled,
                                 onSelectionChanged = viewModel::onSelectionChanged,
+                                onSmartFeedback = viewModel::showToast,
                                 onRegisterCanvasRef = { view -> activeCanvasView = view },
                                 aiSideSheetContent = {
                                     AiSummaryPanel(
@@ -469,6 +485,7 @@ class MainActivity : FragmentActivity() {
                                 },
                                 onRequestLinkDriveFolder = { linkDriveFolderLauncher.launch(null) },
                                 onOpenGoogleAccount = { showGoogleAccountDialog = true },
+                                onOpenStylePicker = { showStylePickerDialog = true },
                                 onOpenSecurity = { showSecurityDialog = true },
                                 onOpenSettings = { showSettingsDialog = true },
                                 onRefreshDriveCloud = viewModel::refreshDriveCloudFiles,
@@ -511,6 +528,14 @@ class MainActivity : FragmentActivity() {
                         onSaveE2eeBackup = viewModel::saveE2eeBackupSettings,
                         onEmergencyWipeSessions = viewModel::emergencyWipeAllCloudSessions,
                         onDisablePin = viewModel::disablePinAndLock
+                    )
+                }
+
+                if (showStylePickerDialog) {
+                    AppStylePickerDialog(
+                        currentStyle = state.settings.visualStyle,
+                        onSelectStyle = viewModel::setVisualStyle,
+                        onDismiss = { showStylePickerDialog = false }
                     )
                 }
 

@@ -1,46 +1,38 @@
-# InkNotes — Cuaderno Digital estilo GoodNotes para Tablets Android
+# InkNotes — Cuaderno Digital estilo GoodNotes + Samsung Notes para Tablets Android
 
-Aplicación nativa de Android (**Kotlin + Jetpack Compose + Hardware-Accelerated Ink Engine**) inspirada en GoodNotes, optimizada para tablets con stylus o dedo.
+Aplicación nativa de Android (**Kotlin + Jetpack Compose + Hardware-Accelerated Ink Engine**) que combina lo mejor de **GoodNotes** y **Samsung Notes**, optimizada para tablets con stylus o dedo.
 
 ## Descargar APK
 
-- **[Descargar InkNotes-Tablet.apk (v1.2.0)](https://github.com/CODJean/InkNotes-Tablet/releases/download/v1.2.0/InkNotes-Tablet.apk)**
+- **[Descargar InkNotes-Tablet.apk (v1.3.0)](https://github.com/CODJean/InkNotes-Tablet/releases/download/v1.3.0/InkNotes-Tablet.apk)**
 
-## Novedades en `v1.2.0`
+## Novedades en `v1.3.0`
 
-- **Inicio de sesión unificado con Google (`Cuenta Google`)**:
-  - Un solo botón **"Iniciar sesión con Google"** (`Google Play Services Auth` + `AuthorizationClient`) tanto para **resumir PDFs con IA Gemini** como para **guardar cuadernos en Google Drive**, sin que otras personas tengan que copiar claves técnicas.
-  - Solicita únicamente el permiso mínimo **`drive.file`** (InkNotes solo puede ver los archivos que él mismo crea, nunca el resto de tu Drive) y el scope **`generative-language`**.
-  - Mantiene la **Carpeta Directa de Google Drive (SAF)** y la API Key manual como opciones avanzadas.
-- **Vinculación opcional con Notion (`Notion`)**:
-  - **100% opcional (apagada por defecto)**: tus apuntes solo se envían a Notion si conectas tu integración y lo eliges explícitamente.
-  - Permite elegir cualquier **Página o Base de Datos** compartida con tu integración, enviar cualquier cuaderno con 1 toque (**manual**) o activar **Auto-Notion** únicamente en los cuadernos que quieras.
-  - Detecta automáticamente el nombre de la columna título en español/inglés (`"Nombre"`, `"Título"`, `"Name"`), fragmenta textos largos (`<= 1900` caracteres) y resalta los resúmenes de IA como bloques *callout*.
-- **Blindaje Antihackeo y Protección de Datos**:
-  - **Cifrado en reposo AES-256-GCM** respaldado por hardware en **Android Keystore (`INKV1`)** para el índice de biblioteca, metadatos, páginas y fotos locales (migración automática transparente desde v1.1).
-  - **Respaldos E2EE opcionales (`INKE2E1`)**: contraseña personal (`PBKDF2-HMAC-SHA256`, **120.000 iteraciones** + AES-256-GCM) para que tus copias `.inknotes.zip` en Google Drive sean ilegibles incluso si alguien accede a tu nube.
-  - **Red endurecida (`NetworkGuard`)**: TLS 1.2/1.3 moderno únicamente, **sin credenciales en URL** (solo encabezados HTTP), sin redirecciones automáticas y lista blanca estricta de dominios HTTPS (`generativelanguage.googleapis.com`, `www.googleapis.com`, `oauth2.googleapis.com`, `api.notion.com`).
-  - **Validación anti-exfiltración de URIs (`UriSecurityValidator`)**, auditoría de indicios de root, bloqueo por **PIN (PBKDF2-SHA256) + Huella/Biometría**, **anti-capturas (`FLAG_SECURE`)** y botón de emergencia **"Cerrar todas las sesiones y borrar tokens"**.
+- **Corrección definitiva del bug de tinta invisible / que desaparecía al soltar**:
+  - Seguimiento independiente por ID de puntero (`drawingPointerId` + `findPointerIndex`): aunque apoyes la palma antes o durante la escritura, el stylus tiene prioridad inmediata y la palma nunca bloquea ni borra el trazo.
+  - Sincronización protegida por generación (`pageSyncGeneration`): las recomposiciones de Compose nunca sobrescriben trazos recién dibujados.
+  - Redibujado síncrono de la capa seca para que la tinta quede fijada en el exacto fotograma en que levantas el lápiz.
+- **Estudio de Escritura Pro (GoodNotes + Samsung Notes)**:
+  - **6 herramientas de tinta**: *Pluma estilográfica* (presión), *Bolígrafo* (trazo uniforme), *Caligráfica* (plumín angular 35°), *Pincel*, *Lápiz* (grafito suave) y *Subrayador* translúcido.
+  - **Tamaño (`1–60 pt`) y Opacidad (`15%–100%`)** con vista previa en vivo + **Pinceles Favoritos** de acceso rápido en 1 toque.
+  - **Creador de Colores HSV + HEX** + 4 paletas curadas (*Tinta Clásica*, *Pastel GoodNotes*, *Neón Samsung*, *Tierra y Bosque*) y barra de colores personalizados.
+  - **Borrador Inteligente**: modo *Trazo completo* o *Por zona*, deslizador de tamaño (`10–80 pt`), opción **"Borrar solo subrayador"** y **"Limpiar página"** (deshacible).
+- **Ayuda de trazado y gestos inteligentes (`✨ Ayuda`)**:
+  - **Estabilizador de escritura (`0%–100%`)** para suavizar el pulso al escribir sobre cristal.
+  - **Mantener presionado → Figura perfecta** (*Línea con snap a 0°/45°/90°, Flecha, Círculo/Elipse, Triángulo y Rectángulo/Cuadrado*).
+  - **Tachones para borrar** (*Scribble-to-erase*): garabatea en zig-zag sobre un trazo para eliminarlo sin cambiar al borrador.
+  - **Enderezar subrayador automáticamente** en trazos horizontales o verticales.
+- **4 Estilos visuales integrales** (icono de paleta en Biblioteca y Editor):
+  - *Clásico Zafiro* (luminoso estilo GoodNotes), *Estudio Grafito* (oscuro estilo Samsung Notes), *Pastel Académico* y *Noche OLED*.
+- **Dock flotante integral** en el editor con acceso directo a pinceles, favoritos, colores, `+`, grosor/opacidad y `Ayuda`.
 
-## Funciones principales (heredadas de `v1.0`–`v1.1`)
+## Todo lo incluido de versiones anteriores (`v1.0`–`v1.2`)
 
-- Biblioteca estilo GoodNotes con **Carpetas Favoritas**, **exportación de carpetas como `.zip` de PDFs**, pestañas múltiples y plantillas vectoriales (*Blanco, Rayado, Cuadrícula, Puntos, Cornell, Planificador*).
-- Motor de tinta ultra fluida con botón **"Escritura ON / Lectura (OFF)"**, modo **"Solo Stylus"** y **zoom de escritura de hasta 950%** (calibrado sobre el tamaño total de la foto al pulsar *"Enfocar foto"*).
-- Apertura de PDFs con renderizado nítido por mosaicos (`PdfRenderer` tile), resúmenes IA con Gemini (PDF digital y escaneado), cámara/galería/recorte de apuntes y exportación vectorial a PDF.
-
-## Nota de configuración para distribuidores (OAuth Google Cloud)
-
-Si compilas tu propia versión del APK y quieres habilitar el botón nativo **"Iniciar sesión con Google"** para todos los usuarios:
-1. Crea un proyecto en **Google Cloud Console** y habilita **Google Drive API** y **Generative Language API**.
-2. En **Credenciales**, crea un ID de cliente OAuth de tipo **Android** con:
-   - Nombre de paquete: `com.inknotes.tablet`
-   - Huella SHA-1 de tu keystore de firma (la propia app muestra la huella SHA-1 activa en *Cuenta Google → Opciones avanzadas*).
-3. Si aún no has registrado el OAuth Client ID, los usuarios pueden seguir usando **Carpeta Directa de Google Drive (SAF)** sin configuración ni claves.
-
-## Instalación
-
-1. Descarga **[InkNotes-Tablet.apk](https://github.com/CODJean/InkNotes-Tablet/releases/download/v1.2.0/InkNotes-Tablet.apk)** y ábrelo en tu tablet Android.
-2. O instálalo por ADB: `adb install -r InkNotes-Tablet.apk`.
+- **Zoom máximo de escritura al 950%** (calibrado sobre el tamaño total de cualquier foto con *"Enfocar foto"*), botón **Escritura ON / Lectura (OFF)** y modo **Solo Stylus**.
+- **PDFs integrados** con renderizado por mosaico nítido al 950%, **exportación de cuadernos a PDF** y **exportación de carpetas como `.zip` de PDFs**, más **Carpetas Favoritas**.
+- **Inicio de sesión unificado con Google** (Drive `drive.file` + IA Gemini para resumir PDFs digitales y escaneados).
+- **Vinculación opcional con Notion (`100% opt-in`)**: manual o auto-sync por cuaderno hacia páginas o bases de datos.
+- **Blindaje antihackeo**: bóveda local **AES-256-GCM (Android Keystore `INKV1`)**, respaldos **E2EE opcionales (`INKE2E1`, PBKDF2 120k)**, **PIN + Biometría**, anti-capturas (`FLAG_SECURE`), `NetworkGuard` TLS 1.2/1.3 y validación anti-exfiltración de URIs.
 
 ## Compilar desde código fuente
 

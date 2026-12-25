@@ -20,14 +20,18 @@ import com.inknotes.tablet.model.ShapeElement
 import com.inknotes.tablet.model.ShapeKind
 import com.inknotes.tablet.model.StrokePoint
 import com.inknotes.tablet.model.TextBoxElement
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
 
 /**
- * Shared vector renderer used by the interactive [InkCanvasView],
- * region capture cropper, page thumbnail generator, and vector PDF exporter.
+ * Shared vector renderer used by [InkCanvasView], region capture cropper,
+ * and vector PDF export. Supports:
+ * - Fountain pen (pressure), Ballpoint (uniform crisp), Calligraphy (35° angled nib),
+ *   Brush pen (wide expressive pressure), Pencil (soft graphite), Highlighter (translucent),
+ *   per-stroke custom opacity, and Triangle/Line/Rect/Oval/Arrow shapes.
  */
 object PaperRenderer {
 
@@ -53,6 +57,7 @@ object PaperRenderer {
     ) {
         val pageRect = RectF(0f, 0f, page.width, page.height)
         bgPaint.color = if (pdfBaseBitmap != null) Color.WHITE else page.tone.backgroundHex.toInt()
+        bgPaint.alpha = 255
         canvas.drawRect(pageRect, bgPaint)
 
         if (pdfBaseBitmap != null && !pdfBaseBitmap.isRecycled) {
@@ -108,6 +113,7 @@ object PaperRenderer {
             PaperTemplate.DOTTED -> {
                 val step = 40f
                 bgPaint.color = lineColor
+                bgPaint.alpha = 255
                 var x = step
                 while (x < w - 10f) {
                     var y = step
@@ -174,7 +180,6 @@ object PaperRenderer {
                 canvas.drawText("AGENDA / HORARIO", pad, top - 16f, titlePaint)
                 canvas.drawText("PRIORIDADES & TAREAS", midX + 20f, top - 16f, titlePaint)
 
-                // Schedule rows
                 linePaint.color = lineColor
                 linePaint.strokeWidth = 1.4f
                 var y = top + 58f
@@ -191,8 +196,6 @@ object PaperRenderer {
                     hour++
                 }
 
-                // Right panel: priorities checkboxes + notes box
-                val rightW = w - pad - (midX + 20f)
                 val box1 = RectF(midX + 20f, top + 28f, w - pad, top + 430f)
                 canvas.drawRoundRect(box1, 16f, 16f, cardPaint)
                 var cy = box1.top + 56f
@@ -210,8 +213,6 @@ object PaperRenderer {
                     canvas.drawLine(box2.left + 18f, ny, box2.right - 18f, ny, linePaint)
                     ny += 44f
                 }
-                // Keep unused ref clear
-                if (rightW < 0f) Unit
             }
         }
     }
@@ -243,12 +244,13 @@ object PaperRenderer {
                 else -> Color.argb(90, 148, 163, 184)
             }
             shapePaint.color = borderColor
+            shapePaint.alpha = Color.alpha(borderColor)
             shapePaint.strokeWidth = if (focusedPhotoId == photo.id || selectedIds.contains(photo.id)) 4.5f else 1.5f
             canvas.drawRect(rect, shapePaint)
             canvas.restore()
         }
 
-        // 2. Highlighter strokes layer (drawn beneath opaque ink so handwriting pops)
+        // 2. Highlighter strokes layer (beneath opaque ink so handwriting stays legible)
         for (stroke in page.strokes) {
             if (stroke.isHighlighter || stroke.tool == PenTool.HIGHLIGHTER) {
                 drawStroke(canvas, stroke, isSelected = selectedIds.contains(stroke.id))
@@ -260,7 +262,7 @@ object PaperRenderer {
             drawShape(canvas, shape, isSelected = selectedIds.contains(shape.id))
         }
 
-        // 4. Opaque pen/brush ink layer
+        // 4. Opaque pen / brush / pencil / calligraphy ink layer
         for (stroke in page.strokes) {
             if (!stroke.isHighlighter && stroke.tool != PenTool.HIGHLIGHTER) {
                 drawStroke(canvas, stroke, isSelected = selectedIds.contains(stroke.id))
@@ -284,6 +286,7 @@ object PaperRenderer {
             tool = stroke.tool,
             colorArgb = stroke.colorArgb.toInt(),
             baseWidth = stroke.baseWidth,
+            opacity = stroke.opacity,
             isHighlighter = stroke.isHighlighter || stroke.tool == PenTool.HIGHLIGHTER,
             isSelected = isSelected
         )
@@ -295,52 +298,53 @@ object PaperRenderer {
         tool: PenTool,
         colorArgb: Int,
         baseWidth: Float,
+        opacity: Float = 1.0f,
         isHighlighter: Boolean,
         isSelected: Boolean = false,
         predictedTip: StrokePoint? = null
     ) {
         if (points.isEmpty()) return
 
-        val baseColor = if (isHighlighter) {
-            Color.argb(
-                92,
-                Color.red(colorArgb),
-                Color.green(colorArgb),
-                Color.blue(colorArgb)
-            )
-        } else {
-            colorArgb
+        val effectiveOpacity = when {
+            isHighlighter -> (opacity.coerceIn(0.12f, 0.85f) * 255f).toInt().coerceIn(30, 140)
+            tool == PenTool.PENCIL -> (opacity.coerceIn(0.15f, 1.0f) * 0.84f * 255f).toInt().coerceIn(30, 220)
+            else -> (opacity.coerceIn(0.15f, 1.0f) * 255f).toInt().coerceIn(38, 255)
         }
+        val baseColor = Color.argb(
+            effectiveOpacity,
+            Color.red(colorArgb),
+            Color.green(colorArgb),
+            Color.blue(colorArgb)
+        )
 
         strokePaint.color = baseColor
-        strokePaint.strokeCap = if (isHighlighter) Paint.Cap.SQUARE else Paint.Cap.ROUND
+        strokePaint.strokeCap = if (isHighlighter || tool == PenTool.CALLIGRAPHY_PEN) Paint.Cap.SQUARE else Paint.Cap.ROUND
         strokePaint.strokeJoin = Paint.Join.ROUND
 
         if (isSelected) {
             val hlPaint = Paint(strokePaint).apply {
                 color = Color.argb(95, 14, 165, 233)
-                strokeWidth = baseWidth + 10f
+                strokeWidth = baseWidth + 12f
             }
-            val p = buildSmoothPath(points, predictedTip)
-            canvas.drawPath(p, hlPaint)
+            canvas.drawPath(buildSmoothPath(points, predictedTip), hlPaint)
         }
 
         val totalCount = if (predictedTip != null) points.size + 1 else points.size
         if (totalCount == 1) {
             val pt = points[0]
-            val r = (baseWidth * widthFactor(tool, pt.pressure)) / 2f
+            val r = ((baseWidth * widthFactor(tool, pt.pressure, 0f)) / 2f).coerceAtLeast(1.2f)
             bgPaint.color = baseColor
-            canvas.drawCircle(pt.x, pt.y, r.coerceAtLeast(1f), bgPaint)
+            canvas.drawCircle(pt.x, pt.y, r, bgPaint)
             return
         }
 
         if (tool == PenTool.BALLPOINT_PEN || isHighlighter) {
-            strokePaint.strokeWidth = baseWidth
+            strokePaint.strokeWidth = baseWidth.coerceAtLeast(1.0f)
             canvas.drawPath(buildSmoothPath(points, predictedTip), strokePaint)
             return
         }
 
-        // Variable-pressure quadratic Bézier segments for Fountain Pen & Brush Pen
+        // Variable-pressure / angled-nib quadratic Bézier segments
         val segPath = Path()
         var prevX = points[0].x
         var prevY = points[0].y
@@ -352,11 +356,12 @@ object PaperRenderer {
             val pt = points[i]
             val midX = (prevX + pt.x) * 0.5f
             val midY = (prevY + pt.y) * 0.5f
+            val segAngle = atan2((pt.y - prevY).toDouble(), (pt.x - prevX).toDouble()).toFloat()
             segPath.reset()
             segPath.moveTo(prevMidX, prevMidY)
             segPath.quadTo(prevX, prevY, midX, midY)
             val pressureAvg = (prevP + pt.pressure) * 0.5f
-            strokePaint.strokeWidth = (baseWidth * widthFactor(tool, pressureAvg)).coerceAtLeast(0.8f)
+            strokePaint.strokeWidth = (baseWidth * widthFactor(tool, pressureAvg, segAngle)).coerceAtLeast(1.0f)
             canvas.drawPath(segPath, strokePaint)
 
             prevMidX = midX
@@ -366,21 +371,28 @@ object PaperRenderer {
             prevP = pt.pressure
         }
 
-        // Tail segment (to actual last point or predicted tip)
         val finalPt = predictedTip ?: points.last()
+        val tailAngle = atan2((finalPt.y - prevY).toDouble(), (finalPt.x - prevX).toDouble()).toFloat()
         segPath.reset()
         segPath.moveTo(prevMidX, prevMidY)
         segPath.quadTo(prevX, prevY, finalPt.x, finalPt.y)
-        strokePaint.strokeWidth = (baseWidth * widthFactor(tool, (prevP + finalPt.pressure) * 0.5f))
-            .coerceAtLeast(0.8f)
+        strokePaint.strokeWidth = (baseWidth * widthFactor(tool, (prevP + finalPt.pressure) * 0.5f, tailAngle))
+            .coerceAtLeast(1.0f)
         canvas.drawPath(segPath, strokePaint)
     }
 
-    private fun widthFactor(tool: PenTool, pressure: Float): Float {
+    private fun widthFactor(tool: PenTool, pressure: Float, segAngleRad: Float): Float {
         val p = pressure.coerceIn(0.15f, 1.0f)
         return when (tool) {
-            PenTool.FOUNTAIN_PEN -> 0.52f + p * 0.88f
-            PenTool.BRUSH_PEN -> 0.30f + p * 1.45f
+            PenTool.FOUNTAIN_PEN -> 0.54f + p * 0.86f
+            PenTool.BRUSH_PEN -> 0.28f + p * 1.50f
+            PenTool.CALLIGRAPHY_PEN -> {
+                // Classic 35° angled calligraphy nib: thick downstrokes, crisp thin hairlines!
+                val nibRad = Math.toRadians(35.0).toFloat()
+                val factor = abs(sin((segAngleRad - nibRad).toDouble())).toFloat()
+                (0.28f + factor * 1.10f) * (0.78f + p * 0.35f)
+            }
+            PenTool.PENCIL -> 0.65f + p * 0.42f
             PenTool.BALLPOINT_PEN -> 1.0f
             PenTool.HIGHLIGHTER -> 1.0f
             else -> 1.0f
@@ -413,8 +425,10 @@ object PaperRenderer {
             shapePaint.strokeWidth = shape.strokeWidth + 10f
             drawShapeGeom(canvas, shape, shapePaint)
         }
-        shapePaint.color = shape.colorArgb.toInt()
-        shapePaint.strokeWidth = shape.strokeWidth
+        val alpha = (shape.opacity.coerceIn(0.15f, 1.0f) * 255f).toInt().coerceIn(38, 255)
+        val c = shape.colorArgb.toInt()
+        shapePaint.color = Color.argb(alpha, Color.red(c), Color.green(c), Color.blue(c))
+        shapePaint.strokeWidth = shape.strokeWidth.coerceAtLeast(1.2f)
         drawShapeGeom(canvas, shape, shapePaint)
     }
 
@@ -431,6 +445,21 @@ object PaperRenderer {
             ShapeKind.OVAL -> canvas.drawOval(
                 RectF(minOf(x1, x2), minOf(y1, y2), maxOf(x1, x2), maxOf(y1, y2)), paint
             )
+            ShapeKind.TRIANGLE -> {
+                val mx = shape.midX ?: ((x1 + x2) * 0.5f)
+                val my = shape.midY ?: minOf(y1, y2)
+                val p1x = if (shape.midX != null) x1 else minOf(x1, x2)
+                val p1y = if (shape.midY != null) y1 else maxOf(y1, y2)
+                val p3x = if (shape.midX != null) x2 else maxOf(x1, x2)
+                val p3y = if (shape.midY != null) y2 else maxOf(y1, y2)
+                val triPath = Path().apply {
+                    moveTo(p1x, p1y)
+                    lineTo(mx, my)
+                    lineTo(p3x, p3y)
+                    close()
+                }
+                canvas.drawPath(triPath, paint)
+            }
             ShapeKind.ARROW -> {
                 canvas.drawLine(x1, y1, x2, y2, paint)
                 val angle = atan2((y2 - y1).toDouble(), (x2 - x1).toDouble())

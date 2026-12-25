@@ -19,6 +19,8 @@ import com.inknotes.tablet.data.NotebookRepository
 import com.inknotes.tablet.data.SecureSettingsStore
 import com.inknotes.tablet.drive.DriveRemoteFile
 import com.inknotes.tablet.drive.GoogleDriveManager
+import com.inknotes.tablet.model.AppVisualStyle
+import com.inknotes.tablet.model.BrushPreset
 import com.inknotes.tablet.model.CoverStyle
 import com.inknotes.tablet.model.FolderItem
 import com.inknotes.tablet.model.LibraryIndex
@@ -92,7 +94,10 @@ data class UiState(
     val activeTool: PenTool = PenTool.FOUNTAIN_PEN,
     val activeColorArgb: Long = 0xFF111827,
     val activeStrokeWidth: Float = 4.5f,
+    val activeOpacity: Float = 1.0f,
+    val activeEraserWidth: Float = 26f,
     val activeShapeKind: ShapeKind = ShapeKind.RECTANGLE,
+    val pageSyncGeneration: Long = 0L,
     val isCaptureMode: Boolean = false,
     val zoomPercent: Int = 100,
     val isPhotoFocused: Boolean = false,
@@ -627,15 +632,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun selectTool(tool: PenTool) {
         val defaultWidth = when (tool) {
             PenTool.HIGHLIGHTER -> 28f
-            PenTool.BRUSH_PEN -> 8f
-            PenTool.BALLPOINT_PEN -> 3.5f
+            PenTool.BRUSH_PEN -> 8.5f
+            PenTool.CALLIGRAPHY_PEN -> 7.0f
+            PenTool.PENCIL -> 3.8f
+            PenTool.BALLPOINT_PEN -> 3.2f
             PenTool.FOUNTAIN_PEN -> 4.5f
             else -> _uiState.value.activeStrokeWidth
+        }
+        val defaultOpacity = when (tool) {
+            PenTool.HIGHLIGHTER -> 0.38f
+            PenTool.PENCIL -> 0.85f
+            else -> 1.0f
         }
         _uiState.update {
             it.copy(
                 activeTool = tool,
                 activeStrokeWidth = defaultWidth,
+                activeOpacity = defaultOpacity,
                 isHandwritingEnabled = true,
                 isCaptureMode = false
             )
@@ -646,8 +659,102 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(activeColorArgb = colorArgb) }
     }
 
+    fun addCustomColor(colorArgb: Long) {
+        val current = _uiState.value.settings
+        val list = (listOf(colorArgb) + current.parsedCustomColors()).distinct().take(18)
+        val updated = current.copy(customColorsCsv = AppSettings.encodeCustomColors(list))
+        settingsStore.save(updated)
+        _uiState.update { it.copy(settings = updated, activeColorArgb = colorArgb) }
+    }
+
+    fun removeCustomColor(colorArgb: Long) {
+        val current = _uiState.value.settings
+        val list = current.parsedCustomColors().filterNot { it == colorArgb }
+        val updated = current.copy(customColorsCsv = AppSettings.encodeCustomColors(list))
+        settingsStore.save(updated)
+        _uiState.update { it.copy(settings = updated) }
+    }
+
     fun selectStrokeWidth(width: Float) {
-        _uiState.update { it.copy(activeStrokeWidth = width.coerceIn(1.5f, 48f)) }
+        _uiState.update { it.copy(activeStrokeWidth = width.coerceIn(1.0f, 60f)) }
+    }
+
+    fun selectOpacity(opacity: Float) {
+        _uiState.update { it.copy(activeOpacity = opacity.coerceIn(0.15f, 1.0f)) }
+    }
+
+    fun selectEraserWidth(width: Float) {
+        _uiState.update { it.copy(activeEraserWidth = width.coerceIn(10f, 80f)) }
+    }
+
+    fun applyBrushPreset(preset: BrushPreset) {
+        _uiState.update {
+            it.copy(
+                activeTool = preset.tool,
+                activeColorArgb = preset.colorArgb,
+                activeStrokeWidth = preset.width,
+                activeOpacity = preset.opacity,
+                isHandwritingEnabled = true,
+                isCaptureMode = false
+            )
+        }
+    }
+
+    fun saveCurrentAsBrushPreset() {
+        val state = _uiState.value
+        val newPreset = BrushPreset(
+            tool = state.activeTool,
+            colorArgb = state.activeColorArgb,
+            width = state.activeStrokeWidth,
+            opacity = state.activeOpacity
+        )
+        val list = (listOf(newPreset) + state.settings.parsedBrushPresets()).take(6)
+        val updated = state.settings.copy(brushPresetsJson = AppSettings.encodeBrushPresets(list))
+        settingsStore.save(updated)
+        _uiState.update { it.copy(settings = updated) }
+        showToast("Pincel guardado en tus favoritos.")
+    }
+
+    fun setVisualStyle(style: AppVisualStyle) {
+        val updated = _uiState.value.settings.copy(visualStyle = style)
+        settingsStore.save(updated)
+        _uiState.update { it.copy(settings = updated) }
+    }
+
+    fun updateStabilizationLevel(level: Float) {
+        val updated = _uiState.value.settings.copy(stabilizationLevel = level.coerceIn(0f, 1f))
+        settingsStore.save(updated)
+        _uiState.update { it.copy(settings = updated) }
+    }
+
+    fun updateHoldToShape(enabled: Boolean) {
+        val updated = _uiState.value.settings.copy(holdToShapeEnabled = enabled)
+        settingsStore.save(updated)
+        _uiState.update { it.copy(settings = updated) }
+    }
+
+    fun updateScribbleToErase(enabled: Boolean) {
+        val updated = _uiState.value.settings.copy(scribbleToEraseEnabled = enabled)
+        settingsStore.save(updated)
+        _uiState.update { it.copy(settings = updated) }
+    }
+
+    fun updateAutoStraightHighlighter(enabled: Boolean) {
+        val updated = _uiState.value.settings.copy(autoStraightHighlighter = enabled)
+        settingsStore.save(updated)
+        _uiState.update { it.copy(settings = updated) }
+    }
+
+    fun updateEraseHighlighterOnly(enabled: Boolean) {
+        val updated = _uiState.value.settings.copy(eraseHighlighterOnly = enabled)
+        settingsStore.save(updated)
+        _uiState.update { it.copy(settings = updated) }
+    }
+
+    fun clearActivePageInk() {
+        val page = _uiState.value.activePage ?: return
+        onPageMutated(page.copy(strokes = emptyList(), shapes = emptyList()), pushUndo = true, fromCanvas = false)
+        showToast("Trazos de la página limpiados (puedes deshacer).")
     }
 
     fun selectShapeKind(kind: ShapeKind) {
@@ -670,7 +777,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     // Page Mutation, Undo/Redo, and Autosave
     // -------------------------------------------------------------------------
 
-    fun onPageMutated(updatedPage: NotePage, pushUndo: Boolean) {
+    fun onPageMutated(updatedPage: NotePage, pushUndo: Boolean, fromCanvas: Boolean = true) {
         val tab = _uiState.value.activeTab ?: return
         val currentPage = tab.pages.getOrNull(tab.currentPageIndex) ?: return
 
@@ -687,7 +794,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     if (t.meta.id == tab.meta.id) {
                         t.copy(pages = t.pages.map { p -> if (p.id == updatedPage.id) updatedPage else p })
                     } else t
-                }
+                },
+                pageSyncGeneration = if (fromCanvas) state.pageSyncGeneration else state.pageSyncGeneration + 1
             )
         }
         updateUndoRedoFlags()
@@ -731,7 +839,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     if (t.meta.id == notebookId) {
                         t.copy(pages = t.pages.map { p -> if (p.id == restored.id) restored else p })
                     } else t
-                }
+                },
+                pageSyncGeneration = state.pageSyncGeneration + 1
             )
         }
         updateUndoRedoFlags()
@@ -759,12 +868,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             page.copy(textBoxes = page.textBoxes.map { if (it.id == textBox.id) textBox else it })
         }
-        onPageMutated(updated, pushUndo = true)
+        onPageMutated(updated, pushUndo = true, fromCanvas = false)
     }
 
     fun deleteTextBox(id: String) {
         val page = _uiState.value.activePage ?: return
-        onPageMutated(page.copy(textBoxes = page.textBoxes.filterNot { it.id == id }), pushUndo = true)
+        onPageMutated(page.copy(textBoxes = page.textBoxes.filterNot { it.id == id }), pushUndo = true, fromCanvas = false)
     }
 
     fun loadPhotoBitmap(photo: PhotoElement): Bitmap? {
@@ -799,7 +908,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 height = placedH,
                 caption = caption
             )
-            onPageMutated(page.copy(photos = page.photos + photo), pushUndo = true)
+            onPageMutated(page.copy(photos = page.photos + photo), pushUndo = true, fromCanvas = false)
             showToast("Imagen insertada. Toca la foto (en modo Lectura o Lazo) para enfocar hasta 950%.")
         }
     }
@@ -869,12 +978,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 } else p
             }
         )
-        onPageMutated(updated, pushUndo = true)
+        onPageMutated(updated, pushUndo = true, fromCanvas = false)
     }
 
     fun deletePhoto(photoId: String) {
         val page = _uiState.value.activePage ?: return
-        onPageMutated(page.copy(photos = page.photos.filterNot { it.id == photoId }), pushUndo = true)
+        onPageMutated(page.copy(photos = page.photos.filterNot { it.id == photoId }), pushUndo = true, fromCanvas = false)
     }
 
     fun rotatePhoto90(photoId: String) {
@@ -884,7 +993,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 if (p.id == photoId) p.copy(rotationDeg = (p.rotationDeg + 90f) % 360f) else p
             }
         )
-        onPageMutated(updated, pushUndo = true)
+        onPageMutated(updated, pushUndo = true, fromCanvas = false)
     }
 
     // -------------------------------------------------------------------------

@@ -115,10 +115,23 @@ data class LibraryIndex(
 )
 
 @Serializable
+enum class AppVisualStyle(
+    val labelEs: String,
+    val subtitleEs: String
+) {
+    GOODNOTES_CLASSIC("Clásico Zafiro", "Luminoso y cálido · estilo GoodNotes"),
+    SAMSUNG_DARK("Estudio Grafito", "Oscuro moderno · estilo Samsung Notes"),
+    PASTEL_SAGE("Pastel Académico", "Tonos salvia y lavanda sin fatiga visual"),
+    OLED_MIDNIGHT("Noche OLED", "Negro profundo de alto contraste")
+}
+
+@Serializable
 enum class PenTool(val label: String) {
     FOUNTAIN_PEN("Pluma"),
     BALLPOINT_PEN("Bolígrafo"),
+    CALLIGRAPHY_PEN("Caligráfica"),
     BRUSH_PEN("Pincel"),
+    PENCIL("Lápiz"),
     HIGHLIGHTER("Subrayador"),
     ERASER_STROKE("Borrador de trazo"),
     ERASER_AREA("Borrador por zona"),
@@ -132,9 +145,19 @@ enum class PenTool(val label: String) {
 enum class ShapeKind(val label: String) {
     LINE("Línea"),
     RECTANGLE("Rectángulo"),
-    OVAL("Elipse"),
+    OVAL("Círculo / Elipse"),
+    TRIANGLE("Triángulo"),
     ARROW("Flecha")
 }
+
+@Serializable
+data class BrushPreset(
+    val id: String = newId(),
+    val tool: PenTool,
+    val colorArgb: Long,
+    val width: Float,
+    val opacity: Float = 1.0f
+)
 
 @Serializable
 data class StrokePoint(
@@ -151,6 +174,7 @@ data class InkStroke(
     val tool: PenTool = PenTool.FOUNTAIN_PEN,
     val colorArgb: Long = 0xFF111827,
     val baseWidth: Float = 4.0f,
+    val opacity: Float = 1.0f,
     val isHighlighter: Boolean = false,
     val points: List<StrokePoint> = emptyList()
 )
@@ -163,8 +187,11 @@ data class ShapeElement(
     val startY: Float,
     val endX: Float,
     val endY: Float,
+    val midX: Float? = null,
+    val midY: Float? = null,
     val colorArgb: Long = 0xFF1B4FD8,
-    val strokeWidth: Float = 4.0f
+    val strokeWidth: Float = 4.0f,
+    val opacity: Float = 1.0f
 )
 
 @Serializable

@@ -31,6 +31,7 @@ import com.inknotes.tablet.model.PaperTemplate
 import com.inknotes.tablet.model.PaperTone
 import com.inknotes.tablet.model.PenTool
 import com.inknotes.tablet.model.PhotoElement
+import com.inknotes.tablet.model.ScribbleSensitivity
 import com.inknotes.tablet.model.ShapeKind
 import com.inknotes.tablet.model.TextBoxElement
 import com.inknotes.tablet.model.UndoSnapshot
@@ -747,6 +748,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateEraseHighlighterOnly(enabled: Boolean) {
         val updated = _uiState.value.settings.copy(eraseHighlighterOnly = enabled)
+        settingsStore.save(updated)
+        _uiState.update { it.copy(settings = updated) }
+    }
+
+    fun updateScribbleSensitivity(sensitivity: ScribbleSensitivity) {
+        val updated = _uiState.value.settings.copy(scribbleSensitivity = sensitivity)
         settingsStore.save(updated)
         _uiState.update { it.copy(settings = updated) }
     }

@@ -7,6 +7,7 @@ import androidx.security.crypto.MasterKey
 import com.inknotes.tablet.model.AppVisualStyle
 import com.inknotes.tablet.model.BrushPreset
 import com.inknotes.tablet.model.PenTool
+import com.inknotes.tablet.model.ScribbleSensitivity
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -44,6 +45,7 @@ data class AppSettings(
     val stabilizationLevel: Float = 0.45f,
     val holdToShapeEnabled: Boolean = true,
     val scribbleToEraseEnabled: Boolean = true,
+    val scribbleSensitivity: ScribbleSensitivity = ScribbleSensitivity.LOW,
     val autoStraightHighlighter: Boolean = true,
     val eraseHighlighterOnly: Boolean = false,
     val shapeFillEnabled: Boolean = true,
@@ -145,6 +147,9 @@ class SecureSettingsStore(context: Context) {
             stabilizationLevel = prefs.getFloat(KEY_STABILIZATION, 0.45f).coerceIn(0f, 1f),
             holdToShapeEnabled = prefs.getBoolean(KEY_HOLD_TO_SHAPE, true),
             scribbleToEraseEnabled = prefs.getBoolean(KEY_SCRIBBLE_ERASE, true),
+            scribbleSensitivity = runCatching {
+                ScribbleSensitivity.valueOf(prefs.getString(KEY_SCRIBBLE_SENSITIVITY, ScribbleSensitivity.LOW.name) ?: "")
+            }.getOrDefault(ScribbleSensitivity.LOW),
             autoStraightHighlighter = prefs.getBoolean(KEY_AUTO_STRAIGHT_HL, true),
             eraseHighlighterOnly = prefs.getBoolean(KEY_ERASE_HL_ONLY, false),
             shapeFillEnabled = prefs.getBoolean(KEY_SHAPE_FILL_ENABLED, true),
@@ -185,6 +190,7 @@ class SecureSettingsStore(context: Context) {
             .putFloat(KEY_STABILIZATION, settings.stabilizationLevel.coerceIn(0f, 1f))
             .putBoolean(KEY_HOLD_TO_SHAPE, settings.holdToShapeEnabled)
             .putBoolean(KEY_SCRIBBLE_ERASE, settings.scribbleToEraseEnabled)
+            .putString(KEY_SCRIBBLE_SENSITIVITY, settings.scribbleSensitivity.name)
             .putBoolean(KEY_AUTO_STRAIGHT_HL, settings.autoStraightHighlighter)
             .putBoolean(KEY_ERASE_HL_ONLY, settings.eraseHighlighterOnly)
             .putBoolean(KEY_SHAPE_FILL_ENABLED, settings.shapeFillEnabled)
@@ -255,6 +261,7 @@ class SecureSettingsStore(context: Context) {
         private const val KEY_STABILIZATION = "stabilization_level"
         private const val KEY_HOLD_TO_SHAPE = "hold_to_shape"
         private const val KEY_SCRIBBLE_ERASE = "scribble_to_erase"
+        private const val KEY_SCRIBBLE_SENSITIVITY = "scribble_sensitivity"
         private const val KEY_AUTO_STRAIGHT_HL = "auto_straight_hl"
         private const val KEY_ERASE_HL_ONLY = "erase_hl_only"
         private const val KEY_SHAPE_FILL_ENABLED = "shape_fill_enabled"

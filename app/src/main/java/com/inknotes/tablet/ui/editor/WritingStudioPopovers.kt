@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.inknotes.tablet.model.AppVisualStyle
 import com.inknotes.tablet.model.PenTool
+import com.inknotes.tablet.model.ScribbleSensitivity
 import com.inknotes.tablet.ui.theme.LocalInkPalette
 import com.inknotes.tablet.ui.theme.paletteForStyle
 import kotlin.math.roundToInt
@@ -378,11 +379,13 @@ fun SmartWritingAssistDialog(
     stabilizationLevel: Float,
     holdToShapeEnabled: Boolean,
     scribbleToEraseEnabled: Boolean,
+    scribbleSensitivity: ScribbleSensitivity,
     autoStraightHighlighter: Boolean,
     shapeFillEnabled: Boolean,
     onStabilizationChange: (Float) -> Unit,
     onToggleHoldToShape: (Boolean) -> Unit,
     onToggleScribbleToErase: (Boolean) -> Unit,
+    onSelectScribbleSensitivity: (ScribbleSensitivity) -> Unit,
     onToggleAutoStraightHighlighter: (Boolean) -> Unit,
     onToggleShapeFill: (Boolean) -> Unit,
     onDismiss: () -> Unit
@@ -397,7 +400,10 @@ fun SmartWritingAssistDialog(
             }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 Text(
                     "Estabilizador de escritura: ${(stabilizationLevel * 100).roundToInt()}%",
                     fontWeight = FontWeight.SemiBold,
@@ -423,9 +429,23 @@ fun SmartWritingAssistDialog(
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                     Column(Modifier.weight(1f)) {
                         Text("Tachones para borrar", fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                        Text("Haz un garabato en zig-zag sobre un trazo para borrarlo al instante (GoodNotes).", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Haz un garabato rápido en zig-zag (varias pasadas) encima de un trazo para borrarlo.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Switch(checked = scribbleToEraseEnabled, onCheckedChange = onToggleScribbleToErase)
+                }
+
+                if (scribbleToEraseEnabled) {
+                    Text("Sensibilidad del tachón", fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ScribbleSensitivity.entries.forEach { level ->
+                            FilterChip(
+                                selected = scribbleSensitivity == level,
+                                onClick = { onSelectScribbleSensitivity(level) },
+                                label = { Text(level.labelEs, fontSize = 12.sp) }
+                            )
+                        }
+                    }
+                    Text(scribbleSensitivity.descriptionEs, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
 
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {

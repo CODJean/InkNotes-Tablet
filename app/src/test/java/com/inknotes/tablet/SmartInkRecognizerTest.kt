@@ -3,6 +3,7 @@ package com.inknotes.tablet
 import com.inknotes.tablet.canvas.SmartInkRecognizer
 import com.inknotes.tablet.model.InkStroke
 import com.inknotes.tablet.model.PenTool
+import com.inknotes.tablet.model.ScribbleSensitivity
 import com.inknotes.tablet.model.ShapeKind
 import com.inknotes.tablet.model.StrokePoint
 import org.junit.Assert.assertEquals
@@ -125,6 +126,74 @@ class SmartInkRecognizerTest {
             eraseHighlighterOnly = false
         )
         assertTrue("Normal progressive writing should never erase strokes", falsePos.isEmpty())
+    }
+
+    private fun polyline(vararg corners: Pair<Float, Float>, stepsPerSegment: Int = 6): List<StrokePoint> =
+        buildList {
+            add(StrokePoint(corners[0].first, corners[0].second))
+            for (c in 1 until corners.size) {
+                val (x0, y0) = corners[c - 1]
+                val (x1, y1) = corners[c]
+                for (s in 1..stepsPerSegment) {
+                    val t = s / stepsPerSegment.toFloat()
+                    add(StrokePoint(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t))
+                }
+            }
+        }
+
+    @Test
+    fun zigZagHandwritingNextToExistingLettersIsNeverTreatedAsScribble() {
+        // Existing letter "l" (vertical stroke)
+        val letterL = InkStroke(
+            id = "letter_l",
+            tool = PenTool.FOUNTAIN_PEN,
+            baseWidth = 4f,
+            points = polyline(90f to 100f, 90f to 160f)
+        )
+        // Narrow handwritten "m"/"w" style zig-zag written right next to it (old detector erased it!)
+        val narrowM = polyline(
+            100f to 160f, 100f to 100f, 110f to 160f, 115f to 100f,
+            125f to 160f, 130f to 100f, 130f to 160f
+        )
+        ScribbleSensitivity.entries.forEach { level ->
+            val hits = SmartInkRecognizer.detectScribbleEraseTargets(
+                scribblePoints = narrowM,
+                existingStrokes = listOf(letterL),
+                sensitivity = level
+            )
+            assertTrue("Writing next to a letter must not erase it ($level)", hits.isEmpty())
+        }
+    }
+
+    @Test
+    fun shortScribbleOnlyErasesWithHighSensitivity() {
+        val target = InkStroke(
+            id = "word",
+            tool = PenTool.FOUNTAIN_PEN,
+            baseWidth = 4f,
+            points = polyline(100f to 200f, 260f to 200f)
+        )
+        // Only 4 passes (3 reversals) over the word
+        val shortScribble = polyline(
+            95f to 190f, 265f to 195f, 95f to 200f, 265f to 205f, 95f to 210f,
+            stepsPerSegment = 8
+        )
+        val strict = SmartInkRecognizer.detectScribbleEraseTargets(
+            shortScribble, listOf(target), sensitivity = ScribbleSensitivity.LOW
+        )
+        assertTrue("Strict default must ignore short zig-zags", strict.isEmpty())
+        val high = SmartInkRecognizer.detectScribbleEraseTargets(
+            shortScribble, listOf(target), sensitivity = ScribbleSensitivity.HIGH
+        )
+        assertEquals(setOf("word"), high)
+
+        // Slow gesture (> 2.2 s) is never a scribble in strict mode
+        val slow = (0..18).map { i ->
+            StrokePoint(x = if (i % 2 == 0) 95f else 265f, y = 185f + i * 2f, timestampDeltaMs = i * 300)
+        }
+        assertTrue(
+            SmartInkRecognizer.detectScribbleEraseTargets(slow, listOf(target)).isEmpty()
+        )
     }
 
     @Test

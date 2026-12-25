@@ -388,6 +388,7 @@ class MainActivity : FragmentActivity() {
                                 onStabilizationChange = viewModel::updateStabilizationLevel,
                                 onToggleHoldToShape = viewModel::updateHoldToShape,
                                 onToggleScribbleToErase = viewModel::updateScribbleToErase,
+                                onSelectScribbleSensitivity = viewModel::updateScribbleSensitivity,
                                 onToggleAutoStraightHighlighter = viewModel::updateAutoStraightHighlighter,
                                 onToggleEraseHighlighterOnly = viewModel::updateEraseHighlighterOnly,
                                 onToggleShapeFill = viewModel::updateShapeFillEnabled,

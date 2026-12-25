@@ -21,6 +21,7 @@ import com.inknotes.tablet.model.InkStroke
 import com.inknotes.tablet.model.NotePage
 import com.inknotes.tablet.model.PenTool
 import com.inknotes.tablet.model.PhotoElement
+import com.inknotes.tablet.model.ScribbleSensitivity
 import com.inknotes.tablet.model.ShapeElement
 import com.inknotes.tablet.model.ShapeKind
 import com.inknotes.tablet.model.StrokePoint
@@ -89,6 +90,7 @@ class InkCanvasView(context: Context) : View(context) {
     private var autoStraightHighlighter: Boolean = true
     private var eraseHighlighterOnly: Boolean = false
     private var shapeFillEnabled: Boolean = true
+    private var scribbleSensitivity: ScribbleSensitivity = ScribbleSensitivity.LOW
 
     // Zoom & pan transform state (clamped by ZoomController strictly up to 950%)
     private var canvasScale: Float = ZoomController.DEFAULT_ZOOM_SCALE
@@ -368,7 +370,8 @@ class InkCanvasView(context: Context) : View(context) {
         scribbleToEraseEnabled: Boolean,
         autoStraightHighlighter: Boolean,
         eraseHighlighterOnly: Boolean,
-        shapeFillEnabled: Boolean
+        shapeFillEnabled: Boolean,
+        scribbleSensitivity: ScribbleSensitivity = ScribbleSensitivity.LOW
     ) {
         val toolChanged = activeTool != tool
         activeTool = tool
@@ -386,6 +389,7 @@ class InkCanvasView(context: Context) : View(context) {
         this.autoStraightHighlighter = autoStraightHighlighter
         this.eraseHighlighterOnly = eraseHighlighterOnly
         this.shapeFillEnabled = shapeFillEnabled
+        this.scribbleSensitivity = scribbleSensitivity
 
         if (toolChanged && tool != PenTool.LASSO && selectedIds.isNotEmpty()) {
             selectedIds.clear()
@@ -1083,7 +1087,8 @@ class InkCanvasView(context: Context) : View(context) {
             val hitIds = SmartInkRecognizer.detectScribbleEraseTargets(
                 scribblePoints = rawPoints,
                 existingStrokes = currentPage.strokes,
-                eraseHighlighterOnly = eraseHighlighterOnly
+                eraseHighlighterOnly = eraseHighlighterOnly,
+                sensitivity = scribbleSensitivity
             )
             if (hitIds.isNotEmpty()) {
                 val updated = currentPage.copy(
@@ -1092,7 +1097,7 @@ class InkCanvasView(context: Context) : View(context) {
                 currentPage = updated
                 dryCacheDirty = true
                 performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                listener?.onSmartActionFeedback("Borrado con tachón (${hitIds.size} trazo(s))")
+                listener?.onSmartActionFeedback("Borrado con tachón (${hitIds.size} trazo(s)) · usa Deshacer si fue un error")
                 listener?.onPageMutated(updated, pushUndo = true)
                 invalidate()
                 return

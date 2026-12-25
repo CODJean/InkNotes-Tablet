@@ -101,6 +101,7 @@ import com.inknotes.tablet.model.BrushPreset
 import com.inknotes.tablet.model.NotePage
 import com.inknotes.tablet.model.PenTool
 import com.inknotes.tablet.model.PhotoElement
+import com.inknotes.tablet.model.ScribbleSensitivity
 import com.inknotes.tablet.model.ShapeKind
 import com.inknotes.tablet.model.TextBoxElement
 import com.inknotes.tablet.ui.UiState
@@ -160,6 +161,7 @@ fun NotebookEditorScreen(
     onStabilizationChange: (Float) -> Unit,
     onToggleHoldToShape: (Boolean) -> Unit,
     onToggleScribbleToErase: (Boolean) -> Unit,
+    onSelectScribbleSensitivity: (ScribbleSensitivity) -> Unit,
     onToggleAutoStraightHighlighter: (Boolean) -> Unit,
     onToggleEraseHighlighterOnly: (Boolean) -> Unit,
     onToggleShapeFill: (Boolean) -> Unit,
@@ -577,7 +579,8 @@ fun NotebookEditorScreen(
                             scribbleToEraseEnabled = state.settings.scribbleToEraseEnabled,
                             autoStraightHighlighter = state.settings.autoStraightHighlighter,
                             eraseHighlighterOnly = state.settings.eraseHighlighterOnly,
-                            shapeFillEnabled = state.settings.shapeFillEnabled
+                            shapeFillEnabled = state.settings.shapeFillEnabled,
+                            scribbleSensitivity = state.settings.scribbleSensitivity
                         )
                     }
                 )
@@ -905,11 +908,13 @@ fun NotebookEditorScreen(
             stabilizationLevel = state.settings.stabilizationLevel,
             holdToShapeEnabled = state.settings.holdToShapeEnabled,
             scribbleToEraseEnabled = state.settings.scribbleToEraseEnabled,
+            scribbleSensitivity = state.settings.scribbleSensitivity,
             autoStraightHighlighter = state.settings.autoStraightHighlighter,
             shapeFillEnabled = state.settings.shapeFillEnabled,
             onStabilizationChange = onStabilizationChange,
             onToggleHoldToShape = onToggleHoldToShape,
             onToggleScribbleToErase = onToggleScribbleToErase,
+            onSelectScribbleSensitivity = onSelectScribbleSensitivity,
             onToggleAutoStraightHighlighter = onToggleAutoStraightHighlighter,
             onToggleShapeFill = onToggleShapeFill,
             onDismiss = { showSmartAssist = false }

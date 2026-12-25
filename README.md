@@ -4,7 +4,15 @@ Aplicación nativa de Android (**Kotlin + Jetpack Compose + Hardware-Accelerated
 
 ## Descargar APK
 
-- **[Descargar InkNotes-Tablet.apk (v1.3.1)](https://github.com/CODJean/InkNotes-Tablet/releases/download/v1.3.1/InkNotes-Tablet.apk)**
+- **[Descargar InkNotes-Tablet.apk (v1.3.2)](https://github.com/CODJean/InkNotes-Tablet/releases/download/v1.3.2/InkNotes-Tablet.apk)**
+
+## Novedades en `v1.3.2`
+
+- **Tachar para borrar mucho menos sensible** (ya no confunde la escritura normal con un tachón):
+  - Exige un garabato rápido con **6 o más pasadas largas** de ida y vuelta (antes bastaban 4 pasadas cortas).
+  - El tachón debe estar **encima** del trazo: varias pasadas tienen que cruzarlo o tocarlo y al menos la mitad del trazo debe quedar dentro del área tachada. Escribir letras al lado de otras (m, n, w, v, M, W…) ya no las borra.
+  - Gestos lentos (más de ~2 s) nunca se consideran tachón.
+  - Nuevo selector **Sensibilidad del tachón: Baja (por defecto) / Media / Alta** en *`✨ Ayuda`*, y el aviso recuerda que puedes usar *Deshacer*.
 
 ## Novedades en `v1.3.1`
 

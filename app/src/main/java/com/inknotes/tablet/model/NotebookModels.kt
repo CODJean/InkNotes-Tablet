@@ -142,6 +142,13 @@ enum class PenTool(val label: String) {
 }
 
 @Serializable
+enum class ScribbleSensitivity(val labelEs: String, val descriptionEs: String) {
+    LOW("Baja", "Estricta: solo borra con tachones claros, repetidos y encima de la tinta (recomendado)."),
+    MEDIUM("Media", "Equilibrada: tachones de 5 pasadas sobre el trazo."),
+    HIGH("Alta", "Detecta tachones cortos de 4 pasadas (puede confundirse con letras en zig-zag).")
+}
+
+@Serializable
 enum class ShapeKind(val label: String) {
     LINE("Línea"),
     RECTANGLE("Rectángulo"),

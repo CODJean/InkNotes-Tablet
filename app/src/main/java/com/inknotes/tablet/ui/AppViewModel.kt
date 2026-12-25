@@ -1,11 +1,15 @@
 package com.inknotes.tablet.ui
 
 import android.app.Application
+import android.content.ContentValues
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.RectF
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.inknotes.tablet.ai.GeminiPdfSummarizer
@@ -27,6 +31,7 @@ import com.inknotes.tablet.model.LibraryIndex
 import com.inknotes.tablet.model.NotePage
 import com.inknotes.tablet.model.NotebookMeta
 import com.inknotes.tablet.model.PageOrientation
+import com.inknotes.tablet.model.PaperSize
 import com.inknotes.tablet.model.PaperTemplate
 import com.inknotes.tablet.model.PaperTone
 import com.inknotes.tablet.model.PenTool
@@ -130,6 +135,7 @@ data class UiState(
     // Temporary notifications & overlays
     val toastMessage: String? = null,
     val pendingCapture: PendingRegionCapture? = null,
+    val activePhotoId: String? = null,
 
     // Security runtime state
     val isAppLocked: Boolean = false
@@ -386,6 +392,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         template: PaperTemplate,
         tone: PaperTone,
         orientation: PageOrientation,
+        paperSize: PaperSize = PaperSize.A4,
         openAfter: Boolean = true
     ) {
         viewModelScope.launch {
@@ -395,7 +402,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 coverStyle = coverStyle,
                 template = template,
                 tone = tone,
-                orientation = orientation
+                orientation = orientation,
+                paperSize = paperSize
             )
             refreshLibrary()
             if (openAfter) openNotebook(meta.id)
@@ -525,22 +533,55 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 pdfTileWorldRect = null,
                 isPhotoFocused = false,
                 zoomPercent = 100,
-                selectedElementCount = 0
+                selectedElementCount = 0,
+                activePhotoId = null
             )
         }
         updateUndoRedoFlags()
         loadPdfBaseForActivePage()
     }
 
-    fun addPage(template: PaperTemplate, tone: PaperTone, insertAfterCurrent: Boolean = true) {
+    /**
+     * Smoothly updates the active page index when scrolling vertically across stacked pages,
+     * preserving the current zoom percent and exact pan position handled by [InkCanvasView].
+     */
+    fun goToPageFromScroll(delta: Int) {
         val tab = _uiState.value.activeTab ?: return
+        val nextIdx = (tab.currentPageIndex + delta).coerceIn(0, (tab.pages.size - 1).coerceAtLeast(0))
+        if (nextIdx == tab.currentPageIndex) return
+        _uiState.update { state ->
+            state.copy(
+                openTabs = state.openTabs.map {
+                    if (it.meta.id == tab.meta.id) it.copy(currentPageIndex = nextIdx) else it
+                },
+                pdfTileBitmap = null,
+                pdfTileWorldRect = null,
+                selectedElementCount = 0,
+                activePhotoId = null
+            )
+        }
+        updateUndoRedoFlags()
+        loadPdfBaseForActivePage()
+    }
+
+    fun addPage(
+        template: PaperTemplate,
+        tone: PaperTone,
+        paperSize: PaperSize = _uiState.value.activeTab?.meta?.defaultPaperSize ?: PaperSize.A4,
+        orientation: PageOrientation = _uiState.value.activeTab?.meta?.orientation ?: PageOrientation.PORTRAIT,
+        insertAfterCurrent: Boolean = true
+    ) {
+        val tab = _uiState.value.activeTab ?: return
+        val (w, h) = paperSize.dimensionsFor(orientation)
         val newPage = NotePage(
             id = newId(),
             pageNumber = 1,
             template = template,
             tone = tone,
-            width = tab.meta.orientation.widthUnits,
-            height = tab.meta.orientation.heightUnits
+            paperSize = paperSize,
+            isInfiniteBoard = paperSize.isInfinite,
+            width = w,
+            height = h
         )
         val insertIdx = if (insertAfterCurrent) {
             (tab.currentPageIndex + 1).coerceIn(0, tab.pages.size)
@@ -551,7 +592,30 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             .mapIndexed { i, p -> p.copy(pageNumber = i + 1) }
 
         commitPageList(tab.meta.id, updatedPages, insertIdx)
-        showToast("Página añadida.")
+        showToast(if (paperSize.isInfinite) "Pizarra sin final añadida." else "Página ${paperSize.labelEs} añadida.")
+    }
+
+    fun updateCurrentPageSetup(
+        paperSize: PaperSize,
+        orientation: PageOrientation,
+        template: PaperTemplate,
+        tone: PaperTone
+    ) {
+        val page = _uiState.value.activePage ?: return
+        val (w, h) = paperSize.dimensionsFor(orientation)
+        val updated = page.copy(
+            paperSize = paperSize,
+            isInfiniteBoard = paperSize.isInfinite,
+            width = if (page.pdfPageIndex != null) page.width else w,
+            height = if (page.pdfPageIndex != null) page.height else h,
+            template = template,
+            tone = tone
+        )
+        onPageMutated(updated, pushUndo = true, fromCanvas = false)
+        showToast(
+            if (paperSize.isInfinite) "Hoja convertida a Pizarra sin final."
+            else "Formato actualizado: ${paperSize.labelEs} · ${orientation.label}."
+        )
     }
 
     fun duplicatePage(index: Int) {
@@ -762,6 +826,72 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val updated = _uiState.value.settings.copy(shapeFillEnabled = enabled)
         settingsStore.save(updated)
         _uiState.update { it.copy(settings = updated) }
+    }
+
+    fun updateToolbarOffset(xDp: Float, yDp: Float) {
+        val updated = _uiState.value.settings.copy(
+            toolbarOffsetXDp = xDp.coerceIn(-480f, 480f),
+            toolbarOffsetYDp = yDp.coerceIn(0f, 640f)
+        )
+        settingsStore.save(updated)
+        _uiState.update { it.copy(settings = updated) }
+    }
+
+    fun resetToolbarPosition() {
+        val updated = _uiState.value.settings.copy(toolbarOffsetXDp = 0f, toolbarOffsetYDp = 10f)
+        settingsStore.save(updated)
+        _uiState.update { it.copy(settings = updated) }
+    }
+
+    fun toggleToolVisibility(tool: PenTool) {
+        val current = _uiState.value.settings
+        val canonical = if (tool == PenTool.ERASER_AREA) PenTool.ERASER_STROKE else tool
+        val hidden = current.hiddenToolsCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toMutableSet()
+        if (hidden.contains(canonical.name)) {
+            hidden.remove(canonical.name)
+        } else {
+            if (current.orderedAllTools().size - hidden.size <= 1) {
+                showToast("Debe quedar al menos una herramienta visible.")
+                return
+            }
+            hidden.add(canonical.name)
+        }
+        val updated = current.copy(hiddenToolsCsv = hidden.joinToString(","))
+        settingsStore.save(updated)
+        _uiState.update { it.copy(settings = updated) }
+    }
+
+    fun moveToolInToolbar(tool: PenTool, direction: Int) {
+        val current = _uiState.value.settings
+        val order = current.orderedAllTools().toMutableList()
+        val idx = order.indexOf(tool)
+        if (idx < 0) return
+        val newIdx = (idx + direction).coerceIn(0, order.lastIndex)
+        if (newIdx == idx) return
+        val item = order.removeAt(idx)
+        order.add(newIdx, item)
+        val updated = current.copy(toolbarOrderCsv = order.joinToString(",") { it.name })
+        settingsStore.save(updated)
+        _uiState.update { it.copy(settings = updated) }
+    }
+
+    fun updateToolbarAppearance(compact: Boolean, showBottomMiniPill: Boolean) {
+        val updated = _uiState.value.settings.copy(
+            compactToolbar = compact,
+            showBottomMiniPill = showBottomMiniPill
+        )
+        settingsStore.save(updated)
+        _uiState.update { it.copy(settings = updated) }
+    }
+
+    fun selectActivePalette(index: Int) {
+        val updated = _uiState.value.settings.copy(activePaletteIndex = index.coerceIn(0, 7))
+        settingsStore.save(updated)
+        _uiState.update { it.copy(settings = updated) }
+    }
+
+    fun onActivePhotoChanged(photo: PhotoElement?) {
+        _uiState.update { it.copy(activePhotoId = photo?.id) }
     }
 
     fun clearActivePageInk() {
@@ -996,7 +1126,46 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deletePhoto(photoId: String) {
         val page = _uiState.value.activePage ?: return
+        _uiState.update { if (it.activePhotoId == photoId) it.copy(activePhotoId = null) else it }
         onPageMutated(page.copy(photos = page.photos.filterNot { it.id == photoId }), pushUndo = true, fromCanvas = false)
+    }
+
+    fun cropPhoto(photoId: String, normLeft: Float, normTop: Float, normRight: Float, normBottom: Float) {
+        val tab = _uiState.value.activeTab ?: return
+        val page = _uiState.value.activePage ?: return
+        val photo = page.photos.firstOrNull { it.id == photoId } ?: return
+        val l = normLeft.coerceIn(0f, 0.92f)
+        val t = normTop.coerceIn(0f, 0.92f)
+        val r = normRight.coerceIn(l + 0.08f, 1f)
+        val b = normBottom.coerceIn(t + 0.08f, 1f)
+        viewModelScope.launch(Dispatchers.IO) {
+            val srcBmp = loadPhotoBitmap(photo) ?: return@launch
+            val px = (srcBmp.width * l).roundToInt().coerceIn(0, srcBmp.width - 1)
+            val py = (srcBmp.height * t).roundToInt().coerceIn(0, srcBmp.height - 1)
+            val pw = (srcBmp.width * (r - l)).roundToInt().coerceIn(1, srcBmp.width - px)
+            val ph = (srcBmp.height * (b - t)).roundToInt().coerceIn(1, srcBmp.height - py)
+            val cropped = Bitmap.createBitmap(srcBmp, px, py, pw, ph)
+            val bytes = ByteArrayOutputStream().use { bos ->
+                cropped.compress(Bitmap.CompressFormat.JPEG, 92, bos)
+                bos.toByteArray()
+            }
+            if (cropped !== srcBmp) cropped.recycle()
+            val newAsset = repository.saveAssetBytes(tab.meta.id, "jpg", bytes)
+            val newX = photo.x + photo.width * l
+            val newY = photo.y + photo.height * t
+            val newW = (photo.width * (r - l)).coerceAtLeast(80f)
+            val newH = (photo.height * (b - t)).coerceAtLeast(60f)
+            val updatedPage = page.copy(
+                photos = page.photos.map {
+                    if (it.id == photoId) it.copy(assetFileName = newAsset, x = newX, y = newY, width = newW, height = newH)
+                    else it
+                }
+            )
+            withContext(Dispatchers.Main) {
+                onPageMutated(updatedPage, pushUndo = true, fromCanvas = false)
+                showToast("Foto recortada correctamente.")
+            }
+        }
     }
 
     fun rotatePhoto90(photoId: String) {
@@ -1026,7 +1195,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val c = Canvas(bmp)
             c.scale(bmpW / worldRect.width(), bmpH / worldRect.height())
             c.translate(-worldRect.left, -worldRect.top)
-            PaperRenderer.drawPageBackground(c, page, basePdf)
+            PaperRenderer.drawPageBackground(c, page, basePdf, visibleWorldRect = worldRect)
             PaperRenderer.drawPageElements(c, page, ::loadPhotoBitmap)
 
             val bytes = ByteArrayOutputStream().use { bos ->
@@ -1049,6 +1218,53 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissPendingCapture() {
         _uiState.update { it.copy(pendingCapture = null) }
+    }
+
+    fun savePendingCaptureToGallery() {
+        val cap = _uiState.value.pendingCapture ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val resolver = getApplication<Application>().contentResolver
+                val fileName = "InkNotes_Captura_${System.currentTimeMillis()}.jpg"
+                val values = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                    put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/InkNotes")
+                        put(MediaStore.Images.Media.IS_PENDING, 1)
+                    }
+                }
+                val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                    ?: error("No se pudo crear el archivo en la Galería.")
+                resolver.openOutputStream(uri)?.use { out ->
+                    out.write(cap.jpegBytes)
+                } ?: error("No se pudo escribir en la Galería.")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    values.clear()
+                    values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                }
+                showToast("Captura guardada en Galería (Imágenes/InkNotes).")
+            }.onFailure { err ->
+                showToast("Error al guardar en Galería: ${err.message}")
+            }
+        }
+    }
+
+    fun savePendingCaptureToStream(outputStream: OutputStream) {
+        val cap = _uiState.value.pendingCapture ?: run {
+            runCatching { outputStream.close() }
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                outputStream.use { out -> out.write(cap.jpegBytes) }
+                showToast("Captura guardada en la carpeta seleccionada.")
+            }.onFailure { err ->
+                runCatching { outputStream.close() }
+                showToast("Error al guardar captura: ${err.message}")
+            }
+        }
     }
 
     fun insertPendingCaptureOnCurrentPage() {

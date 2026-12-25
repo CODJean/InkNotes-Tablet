@@ -53,8 +53,10 @@ import com.inknotes.tablet.ui.dialogs.CreateFolderDialog
 import com.inknotes.tablet.ui.dialogs.DriveSyncDialog
 import com.inknotes.tablet.ui.dialogs.GoogleAccountDialog
 import com.inknotes.tablet.ui.dialogs.NewNotebookDialog
+import com.inknotes.tablet.ui.dialogs.PageSetupDialog
 import com.inknotes.tablet.ui.dialogs.PageThumbnailsDialog
 import com.inknotes.tablet.ui.dialogs.PhotoActionDialog
+import com.inknotes.tablet.ui.dialogs.PhotoCropDialog
 import com.inknotes.tablet.ui.dialogs.PinPromptDialog
 import com.inknotes.tablet.ui.dialogs.RegionCaptureResultDialog
 import com.inknotes.tablet.ui.dialogs.SecuritySettingsDialog
@@ -130,6 +132,8 @@ class MainActivity : FragmentActivity() {
                 var pendingGoogleName by remember { mutableStateOf("") }
                 var showThumbnailsDialog by remember { mutableStateOf(false) }
                 var showAddPageDialog by remember { mutableStateOf(false) }
+                var showPageSetupDialog by remember { mutableStateOf(false) }
+                var photoToCrop by remember { mutableStateOf<PhotoElement?>(null) }
                 var pendingTextBoxRequest by remember { mutableStateOf<Triple<Float, Float, TextBoxElement?>?>(null) }
                 var selectedPhotoForActions by remember { mutableStateOf<PhotoElement?>(null) }
                 var activeCanvasView by remember { mutableStateOf<InkCanvasView?>(null) }
@@ -212,6 +216,16 @@ class MainActivity : FragmentActivity() {
                     contract = ActivityResultContracts.PickVisualMedia()
                 ) { uri: Uri? ->
                     if (uri != null) viewModel.insertPhotoFromUri(uri)
+                }
+
+                val saveCaptureFileLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.CreateDocument("image/jpeg")
+                ) { uri: Uri? ->
+                    if (uri != null) {
+                        contentResolver.openOutputStream(uri)?.let { os ->
+                            viewModel.savePendingCaptureToStream(os)
+                        }
+                    }
                 }
 
                 val googleAuthConsentLauncher = rememberLauncherForActivityResult(
@@ -393,8 +407,11 @@ class MainActivity : FragmentActivity() {
                                 onCloseTab = viewModel::closeTab,
                                 onShowThumbnails = { showThumbnailsDialog = true },
                                 onShowAddPage = { showAddPageDialog = true },
+                                onShowPageSetup = { showPageSetupDialog = true },
                                 onPrevPage = { viewModel.goToPage((state.activeTab?.currentPageIndex ?: 0) - 1) },
                                 onNextPage = { viewModel.goToPage((state.activeTab?.currentPageIndex ?: 0) + 1) },
+                                onJumpToPage = viewModel::goToPage,
+                                onScrollToAdjacentPage = viewModel::goToPageFromScroll,
                                 onUndo = viewModel::undo,
                                 onRedo = viewModel::redo,
                                 onToggleHandwriting = viewModel::toggleHandwriting,
@@ -416,6 +433,12 @@ class MainActivity : FragmentActivity() {
                                 onToggleAutoStraightHighlighter = viewModel::updateAutoStraightHighlighter,
                                 onToggleEraseHighlighterOnly = viewModel::updateEraseHighlighterOnly,
                                 onToggleShapeFill = viewModel::updateShapeFillEnabled,
+                                onUpdateToolbarOffset = viewModel::updateToolbarOffset,
+                                onResetToolbarPosition = viewModel::resetToolbarPosition,
+                                onMoveToolInToolbar = viewModel::moveToolInToolbar,
+                                onToggleToolVisibility = viewModel::toggleToolVisibility,
+                                onUpdateToolbarAppearance = viewModel::updateToolbarAppearance,
+                                onSelectActivePalette = viewModel::selectActivePalette,
                                 onClearPageInk = viewModel::clearActivePageInk,
                                 onToggleCaptureMode = viewModel::setCaptureMode,
                                 onRequestTakePhoto = ::launchCameraCapture,
@@ -424,6 +447,10 @@ class MainActivity : FragmentActivity() {
                                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                     )
                                 },
+                                onRequestCropPhoto = { photo -> photoToCrop = photo },
+                                onRotatePhoto90 = viewModel::rotatePhoto90,
+                                onDeletePhoto = viewModel::deletePhoto,
+                                onActivePhotoChanged = viewModel::onActivePhotoChanged,
                                 onToggleAiPanel = { viewModel.setAiPanelOpen(!state.isAiPanelOpen) },
                                 onRequestExportPdf = {
                                     val title = state.activeTab?.meta?.title ?: "Apuntes"
@@ -530,9 +557,9 @@ class MainActivity : FragmentActivity() {
                 if (showNewNotebookDialog) {
                     NewNotebookDialog(
                         onDismiss = { showNewNotebookDialog = false },
-                        onCreate = { title, cover, template, tone, orientation ->
+                        onCreate = { title, cover, template, tone, orientation, paperSize ->
                             showNewNotebookDialog = false
-                            viewModel.createNotebook(title, cover, template, tone, orientation)
+                            viewModel.createNotebook(title, cover, template, tone, orientation, paperSize)
                         }
                     )
                 }
@@ -639,9 +666,36 @@ class MainActivity : FragmentActivity() {
                     AddPageDialog(
                         defaultTemplate = currentTab.meta.defaultTemplate,
                         defaultTone = currentTab.meta.defaultTone,
+                        defaultPaperSize = currentTab.meta.defaultPaperSize,
+                        defaultOrientation = currentTab.meta.orientation,
                         onDismiss = { showAddPageDialog = false },
-                        onAdd = { tpl, tone -> viewModel.addPage(tpl, tone) }
+                        onAdd = { tpl, tone, size, orient -> viewModel.addPage(tpl, tone, size, orient) }
                     )
+                }
+
+                if (showPageSetupDialog && state.activePage != null) {
+                    PageSetupDialog(
+                        currentPage = state.activePage!!,
+                        onApply = { size, orient, tpl, tone ->
+                            viewModel.updateCurrentPageSetup(size, orient, tpl, tone)
+                        },
+                        onDismiss = { showPageSetupDialog = false }
+                    )
+                }
+
+                photoToCrop?.let { photo ->
+                    val bmp = viewModel.loadPhotoBitmap(photo)
+                    if (bmp != null) {
+                        PhotoCropDialog(
+                            bitmap = bmp,
+                            onCropConfirmed = { l, t, r, b ->
+                                viewModel.cropPhoto(photo.id, l, t, r, b)
+                            },
+                            onDismiss = { photoToCrop = null }
+                        )
+                    } else {
+                        photoToCrop = null
+                    }
                 }
 
                 pendingTextBoxRequest?.let { (x, y, existing) ->
@@ -673,7 +727,13 @@ class MainActivity : FragmentActivity() {
                         capture = cap,
                         onDismiss = viewModel::dismissPendingCapture,
                         onInsertCurrentPage = viewModel::insertPendingCaptureOnCurrentPage,
-                        onInsertNewPage = viewModel::insertPendingCaptureOnNewPage
+                        onInsertNewPage = viewModel::insertPendingCaptureOnNewPage,
+                        onSaveToGallery = {
+                            viewModel.savePendingCaptureToGallery()
+                        },
+                        onSaveToChosenFolder = {
+                            saveCaptureFileLauncher.launch("InkNotes_Captura_${System.currentTimeMillis()}.jpg")
+                        }
                     )
                 }
             }

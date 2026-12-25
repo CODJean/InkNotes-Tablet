@@ -50,6 +50,15 @@ data class AppSettings(
     val eraseHighlighterOnly: Boolean = false,
     val shapeFillEnabled: Boolean = true,
 
+    // Natural Illustrated Toolbar customization & palette paging
+    val toolbarOffsetXDp: Float = 0f,
+    val toolbarOffsetYDp: Float = 10f,
+    val toolbarOrderCsv: String = "",
+    val hiddenToolsCsv: String = "",
+    val compactToolbar: Boolean = false,
+    val showBottomMiniPill: Boolean = true,
+    val activePaletteIndex: Int = 0,
+
     // Security Suite settings
     val appLockEnabled: Boolean = false,
     val pinHash: String = "",
@@ -77,7 +86,39 @@ data class AppSettings(
         }.getOrDefault(DEFAULT_BRUSH_PRESETS).ifEmpty { DEFAULT_BRUSH_PRESETS }
     }
 
+    fun isToolHidden(tool: PenTool): Boolean {
+        val canonical = if (tool == PenTool.ERASER_AREA) PenTool.ERASER_STROKE else tool
+        return hiddenToolsCsv.split(",").any { it.trim() == canonical.name }
+    }
+
+    fun orderedAllTools(): List<PenTool> {
+        val parsed = toolbarOrderCsv.split(",")
+            .mapNotNull { name -> runCatching { PenTool.valueOf(name.trim()) }.getOrNull() }
+            .filter { it != PenTool.ERASER_AREA }
+            .distinct()
+        return (parsed + DEFAULT_TOOLBAR_ORDER).distinct()
+    }
+
+    fun orderedVisibleTools(): List<PenTool> {
+        val all = orderedAllTools()
+        val hidden = hiddenToolsCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        return all.filterNot { hidden.contains(it.name) }.ifEmpty { listOf(PenTool.FOUNTAIN_PEN) }
+    }
+
     companion object {
+        val DEFAULT_TOOLBAR_ORDER = listOf(
+            PenTool.FOUNTAIN_PEN,
+            PenTool.HIGHLIGHTER,
+            PenTool.BRUSH_PEN,
+            PenTool.PENCIL,
+            PenTool.CALLIGRAPHY_PEN,
+            PenTool.BALLPOINT_PEN,
+            PenTool.SHAPES,
+            PenTool.ERASER_STROKE,
+            PenTool.LASSO,
+            PenTool.TEXT_BOX,
+            PenTool.LASER_POINTER
+        )
         const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
         val AVAILABLE_GEMINI_MODELS = listOf(
             "gemini-2.5-flash",
@@ -153,6 +194,13 @@ class SecureSettingsStore(context: Context) {
             autoStraightHighlighter = prefs.getBoolean(KEY_AUTO_STRAIGHT_HL, true),
             eraseHighlighterOnly = prefs.getBoolean(KEY_ERASE_HL_ONLY, false),
             shapeFillEnabled = prefs.getBoolean(KEY_SHAPE_FILL_ENABLED, true),
+            toolbarOffsetXDp = prefs.getFloat(KEY_TOOLBAR_OFFSET_X, 0f),
+            toolbarOffsetYDp = prefs.getFloat(KEY_TOOLBAR_OFFSET_Y, 10f),
+            toolbarOrderCsv = prefs.getString(KEY_TOOLBAR_ORDER, "") ?: "",
+            hiddenToolsCsv = prefs.getString(KEY_HIDDEN_TOOLS, "") ?: "",
+            compactToolbar = prefs.getBoolean(KEY_COMPACT_TOOLBAR, false),
+            showBottomMiniPill = prefs.getBoolean(KEY_SHOW_BOTTOM_MINI_PILL, true),
+            activePaletteIndex = prefs.getInt(KEY_ACTIVE_PALETTE_INDEX, 0).coerceAtLeast(0),
             appLockEnabled = prefs.getBoolean(KEY_APP_LOCK_ENABLED, false),
             pinHash = prefs.getString(KEY_PIN_HASH, "") ?: "",
             pinSalt = prefs.getString(KEY_PIN_SALT, "") ?: "",
@@ -194,6 +242,13 @@ class SecureSettingsStore(context: Context) {
             .putBoolean(KEY_AUTO_STRAIGHT_HL, settings.autoStraightHighlighter)
             .putBoolean(KEY_ERASE_HL_ONLY, settings.eraseHighlighterOnly)
             .putBoolean(KEY_SHAPE_FILL_ENABLED, settings.shapeFillEnabled)
+            .putFloat(KEY_TOOLBAR_OFFSET_X, settings.toolbarOffsetXDp)
+            .putFloat(KEY_TOOLBAR_OFFSET_Y, settings.toolbarOffsetYDp)
+            .putString(KEY_TOOLBAR_ORDER, settings.toolbarOrderCsv)
+            .putString(KEY_HIDDEN_TOOLS, settings.hiddenToolsCsv)
+            .putBoolean(KEY_COMPACT_TOOLBAR, settings.compactToolbar)
+            .putBoolean(KEY_SHOW_BOTTOM_MINI_PILL, settings.showBottomMiniPill)
+            .putInt(KEY_ACTIVE_PALETTE_INDEX, settings.activePaletteIndex)
             .putBoolean(KEY_APP_LOCK_ENABLED, settings.appLockEnabled)
             .putString(KEY_PIN_HASH, settings.pinHash)
             .putString(KEY_PIN_SALT, settings.pinSalt)
@@ -265,6 +320,13 @@ class SecureSettingsStore(context: Context) {
         private const val KEY_AUTO_STRAIGHT_HL = "auto_straight_hl"
         private const val KEY_ERASE_HL_ONLY = "erase_hl_only"
         private const val KEY_SHAPE_FILL_ENABLED = "shape_fill_enabled"
+        private const val KEY_TOOLBAR_OFFSET_X = "toolbar_offset_x_dp"
+        private const val KEY_TOOLBAR_OFFSET_Y = "toolbar_offset_y_dp"
+        private const val KEY_TOOLBAR_ORDER = "toolbar_order_csv"
+        private const val KEY_HIDDEN_TOOLS = "hidden_tools_csv"
+        private const val KEY_COMPACT_TOOLBAR = "compact_toolbar"
+        private const val KEY_SHOW_BOTTOM_MINI_PILL = "show_bottom_mini_pill"
+        private const val KEY_ACTIVE_PALETTE_INDEX = "active_palette_index"
         private const val KEY_APP_LOCK_ENABLED = "app_lock_enabled"
         private const val KEY_PIN_HASH = "pin_hash"
         private const val KEY_PIN_SALT = "pin_salt"

@@ -19,6 +19,7 @@ import android.view.View
 import androidx.input.motionprediction.MotionEventPredictor
 import com.inknotes.tablet.model.InkStroke
 import com.inknotes.tablet.model.NotePage
+import com.inknotes.tablet.model.PaperSize
 import com.inknotes.tablet.model.PenTool
 import com.inknotes.tablet.model.PhotoElement
 import com.inknotes.tablet.model.ScribbleSensitivity
@@ -55,6 +56,8 @@ class InkCanvasView(context: Context) : View(context) {
         fun onZoomPercentChanged(displayPercent: Int, isPhotoFocused: Boolean)
         fun onRequestTextBoxAt(pageX: Float, pageY: Float, existing: TextBoxElement?)
         fun onPhotoTapped(photo: PhotoElement)
+        fun onActivePhotoChanged(photo: PhotoElement?)
+        fun onScrollToAdjacentPage(delta: Int)
         fun onRegionCaptured(worldRect: RectF)
         fun onViewportSettled(visibleWorldRect: RectF, currentScale: Float)
         fun onSelectionChanged(selectedCount: Int)
@@ -65,6 +68,10 @@ class InkCanvasView(context: Context) : View(context) {
 
     // Document state & generation guard (stops stale Compose recompositions from wiping strokes!)
     private var currentPage: NotePage = NotePage(pageNumber = 1)
+    private var prevPage: NotePage? = null
+    private var nextPage: NotePage? = null
+    private var currentPageIndex: Int = 0
+    private var totalPageCount: Int = 1
     private var lastAppliedSyncGeneration: Long = -1L
     private var deskBackgroundColor: Int = Color.parseColor("#E5E9F2")
     private var pdfBaseBitmap: Bitmap? = null
@@ -148,6 +155,15 @@ class InkCanvasView(context: Context) : View(context) {
     private var lastDragWorldY: Float = 0f
     private var eraserCursorWorld: PointF? = null
     private var eraserPushedUndo: Boolean = false
+
+    // Direct on-canvas photo move & corner resize state
+    private enum class PhotoDragMode { NONE, MOVE, RESIZE_TL, RESIZE_TR, RESIZE_BL, RESIZE_BR }
+    private var activePhotoId: String? = null
+    private var photoDragMode: PhotoDragMode = PhotoDragMode.NONE
+    private var photoDragPointerId: Int = MotionEvent.INVALID_POINTER_ID
+    private val photoDragStartWorld = PointF()
+    private val photoInitialRect = RectF()
+    private var photoMovedDuringDrag: Boolean = false
 
     // Region capture crop rectangle (world coordinates)
     private var cropStartWorld: PointF? = null
@@ -257,10 +273,7 @@ class InkCanvasView(context: Context) : View(context) {
                     viewportCenterY = height / 2f,
                     baseReferenceScale = baseReferenceScale
                 )
-                val clampedPan = ZoomController.clampPan(
-                    res.panX, res.panY, res.scale,
-                    currentPage.width, currentPage.height, width.toFloat(), height.toFloat()
-                )
+                val clampedPan = clampCurrentPan(res.panX, res.panY, res.scale)
                 canvasScale = res.scale
                 panX = clampedPan.first
                 panY = clampedPan.second
@@ -322,6 +335,8 @@ class InkCanvasView(context: Context) : View(context) {
         if (resetView || pageChanged) {
             cancelActiveStroke()
             focusedPhotoId = null
+            activePhotoId = null
+            listener?.onActivePhotoChanged(null)
             baseReferenceScale = ZoomController.DEFAULT_ZOOM_SCALE
             canvasScale = ZoomController.DEFAULT_ZOOM_SCALE
             panX = 0f
@@ -332,10 +347,46 @@ class InkCanvasView(context: Context) : View(context) {
             scheduleSettle(100L)
         } else {
             recomputeBaseReferenceScale()
+            if (activePhotoId != null && currentPage.photos.none { it.id == activePhotoId }) {
+                activePhotoId = null
+                listener?.onActivePhotoChanged(null)
+            }
         }
         dryCacheDirty = true
         invalidate()
     }
+
+    fun setNeighborPages(prev: NotePage?, next: NotePage?, pageIndex: Int, pageCount: Int) {
+        val changed = prevPage?.id != prev?.id ||
+            nextPage?.id != next?.id ||
+            prevPage?.updatedCompareSize() != prev?.updatedCompareSize() ||
+            nextPage?.updatedCompareSize() != next?.updatedCompareSize() ||
+            currentPageIndex != pageIndex ||
+            totalPageCount != pageCount
+        if (changed) {
+            prevPage = prev
+            nextPage = next
+            currentPageIndex = pageIndex
+            totalPageCount = pageCount
+            dryCacheDirty = true
+            invalidate()
+        }
+    }
+
+    private fun NotePage.updatedCompareSize(): Int =
+        strokes.size * 31 + shapes.size * 17 + textBoxes.size * 13 + photos.size * 7
+
+    fun clearActivePhoto() {
+        if (activePhotoId != null) {
+            activePhotoId = null
+            photoDragMode = PhotoDragMode.NONE
+            dryCacheDirty = true
+            listener?.onActivePhotoChanged(null)
+            invalidate()
+        }
+    }
+
+    fun getActivePhoto(): PhotoElement? = currentPage.photos.firstOrNull { it.id == activePhotoId }
 
     fun setDeskBackgroundColor(colorArgb: Int) {
         if (deskBackgroundColor != colorArgb) {
@@ -410,10 +461,7 @@ class InkCanvasView(context: Context) : View(context) {
     fun setZoomPercent(percent: Int) {
         val targetScale = ZoomController.scaleFromPercent(percent, baseReferenceScale)
         canvasScale = ZoomController.clampZoomScale(targetScale, baseReferenceScale)
-        val clampedPan = ZoomController.clampPan(
-            panX, panY, canvasScale,
-            currentPage.width, currentPage.height, width.toFloat(), height.toFloat()
-        )
+        val clampedPan = clampCurrentPan(panX, panY, canvasScale)
         panX = clampedPan.first
         panY = clampedPan.second
         isViewportTransforming = true
@@ -566,6 +614,76 @@ class InkCanvasView(context: Context) : View(context) {
     // Hardware-Accelerated Dual-Layer Rendering
     // -------------------------------------------------------------------------
 
+    private fun isInfiniteCurrentPage(): Boolean =
+        currentPage.isInfiniteBoard || currentPage.paperSize.isInfinite
+
+    private fun canStackNeighbors(): Boolean =
+        !isInfiniteCurrentPage() && focusedPhotoId == null
+
+    private fun clampCurrentPan(
+        candidatePanX: Float,
+        candidatePanY: Float,
+        scale: Float = canvasScale
+    ): Pair<Float, Float> = ZoomController.clampPan(
+        panX = candidatePanX,
+        panY = candidatePanY,
+        scale = scale,
+        pageWidth = currentPage.width,
+        pageHeight = currentPage.height,
+        viewportWidth = width.toFloat(),
+        viewportHeight = height.toFloat(),
+        isInfiniteBoard = isInfiniteCurrentPage(),
+        allowScrollPrev = canStackNeighbors() && prevPage != null && !prevPage!!.isInfiniteBoard && !prevPage!!.paperSize.isInfinite,
+        allowScrollNext = canStackNeighbors() && nextPage != null && !nextPage!!.isInfiniteBoard && !nextPage!!.paperSize.isInfinite,
+        prevPageHeight = prevPage?.height ?: currentPage.height,
+        nextPageHeight = nextPage?.height ?: currentPage.height
+    )
+
+    private fun maybeSwitchPageOnVerticalScroll() {
+        if (isDrawingStroke || photoDragMode != PhotoDragMode.NONE || !canStackNeighbors() || width <= 0 || height <= 0) {
+            return
+        }
+        val centerWorldY = screenToWorld(width / 2f, height / 2f).y
+        val gap = ZoomController.PAGE_STACK_GAP_UNITS
+
+        val np = nextPage
+        if (np != null && !np.isInfiniteBoard && !np.paperSize.isInfinite &&
+            centerWorldY > currentPage.height + gap * 0.5f
+        ) {
+            val targetLocalY = centerWorldY - (currentPage.height + gap)
+            val ppuNext = ZoomController.computePageFitScale(
+                np.width, np.height, width.toFloat(), height.toFloat()
+            ) * canvasScale
+            prevPage = currentPage
+            currentPage = np
+            nextPage = null
+            activePhotoId = null
+            listener?.onActivePhotoChanged(null)
+            panY = (np.height / 2f - targetLocalY) * ppuNext
+            dryCacheDirty = true
+            listener?.onScrollToAdjacentPage(+1)
+            return
+        }
+
+        val pp = prevPage
+        if (pp != null && !pp.isInfiniteBoard && !pp.paperSize.isInfinite &&
+            centerWorldY < -gap * 0.5f
+        ) {
+            val targetLocalY = centerWorldY + gap + pp.height
+            val ppuPrev = ZoomController.computePageFitScale(
+                pp.width, pp.height, width.toFloat(), height.toFloat()
+            ) * canvasScale
+            nextPage = currentPage
+            currentPage = pp
+            prevPage = null
+            activePhotoId = null
+            listener?.onActivePhotoChanged(null)
+            panY = (pp.height / 2f - targetLocalY) * ppuPrev
+            dryCacheDirty = true
+            listener?.onScrollToAdjacentPage(-1)
+        }
+    }
+
     private fun rebuildDryCache() {
         if (width <= 0 || height <= 0) return
         val bmp = dryCacheBitmap ?: Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also {
@@ -573,38 +691,86 @@ class InkCanvasView(context: Context) : View(context) {
         }
         val cacheCanvas = Canvas(bmp)
         cacheCanvas.drawColor(deskBackgroundColor)
+        val visRect = getCurrentVisibleWorldRect()
 
         cacheCanvas.save()
         applyWorldTransform(cacheCanvas, canvasScale, panX, panY)
 
-        val shadowOffset = 8f / canvasScale.coerceAtLeast(1f)
-        cacheCanvas.drawRect(
-            shadowOffset,
-            shadowOffset,
-            currentPage.width + shadowOffset,
-            currentPage.height + shadowOffset,
-            paperShadowPaint
-        )
+        if (isInfiniteCurrentPage()) {
+            // Unbounded infinite whiteboard with viewport-tiled template lines
+            PaperRenderer.drawPageBackground(
+                canvas = cacheCanvas,
+                page = currentPage,
+                pdfBaseBitmap = null,
+                visibleWorldRect = visRect
+            )
+            PaperRenderer.drawPageElements(
+                canvas = cacheCanvas,
+                page = currentPage,
+                photoProvider = photoBitmapProvider,
+                selectedIds = selectedIds,
+                focusedPhotoId = focusedPhotoId,
+                activePhotoId = activePhotoId,
+                currentScale = canvasScale
+            )
+        } else {
+            val shadowOffset = 8f / canvasScale.coerceAtLeast(1f)
+            val gap = ZoomController.PAGE_STACK_GAP_UNITS
 
-        PaperRenderer.drawPageBackground(
-            canvas = cacheCanvas,
-            page = currentPage,
-            pdfBaseBitmap = pdfBaseBitmap
-        )
+            // Render previous stacked page above when scrolled near the top edge
+            val prev = prevPage
+            if (canStackNeighbors() && prev != null && !prev.isInfiniteBoard && !prev.paperSize.isInfinite && visRect.top < 0f) {
+                val ox = (currentPage.width - prev.width) / 2f
+                val oy = -gap - prev.height
+                cacheCanvas.save()
+                cacheCanvas.translate(ox, oy)
+                cacheCanvas.drawRect(shadowOffset, shadowOffset, prev.width + shadowOffset, prev.height + shadowOffset, paperShadowPaint)
+                PaperRenderer.drawPageBackground(cacheCanvas, prev)
+                PaperRenderer.drawPageElements(cacheCanvas, prev, photoBitmapProvider)
+                cacheCanvas.restore()
+            }
 
-        val tile = pdfTileBitmap
-        val tileRect = pdfTileWorldRect
-        if (tile != null && !tile.isRecycled && tileRect != null && currentPage.pdfPageIndex != null) {
-            cacheCanvas.drawBitmap(tile, null, tileRect, bitmapBlitPaint)
+            // Active page
+            cacheCanvas.drawRect(
+                shadowOffset,
+                shadowOffset,
+                currentPage.width + shadowOffset,
+                currentPage.height + shadowOffset,
+                paperShadowPaint
+            )
+            PaperRenderer.drawPageBackground(
+                canvas = cacheCanvas,
+                page = currentPage,
+                pdfBaseBitmap = pdfBaseBitmap
+            )
+            val tile = pdfTileBitmap
+            val tileRect = pdfTileWorldRect
+            if (tile != null && !tile.isRecycled && tileRect != null && currentPage.pdfPageIndex != null) {
+                cacheCanvas.drawBitmap(tile, null, tileRect, bitmapBlitPaint)
+            }
+            PaperRenderer.drawPageElements(
+                canvas = cacheCanvas,
+                page = currentPage,
+                photoProvider = photoBitmapProvider,
+                selectedIds = selectedIds,
+                focusedPhotoId = focusedPhotoId,
+                activePhotoId = activePhotoId,
+                currentScale = canvasScale
+            )
+
+            // Render next stacked page below when scrolled near the bottom edge
+            val next = nextPage
+            if (canStackNeighbors() && next != null && !next.isInfiniteBoard && !next.paperSize.isInfinite && visRect.bottom > currentPage.height) {
+                val ox = (currentPage.width - next.width) / 2f
+                val oy = currentPage.height + gap
+                cacheCanvas.save()
+                cacheCanvas.translate(ox, oy)
+                cacheCanvas.drawRect(shadowOffset, shadowOffset, next.width + shadowOffset, next.height + shadowOffset, paperShadowPaint)
+                PaperRenderer.drawPageBackground(cacheCanvas, next)
+                PaperRenderer.drawPageElements(cacheCanvas, next, photoBitmapProvider)
+                cacheCanvas.restore()
+            }
         }
-
-        PaperRenderer.drawPageElements(
-            canvas = cacheCanvas,
-            page = currentPage,
-            photoProvider = photoBitmapProvider,
-            selectedIds = selectedIds,
-            focusedPhotoId = focusedPhotoId
-        )
 
         cacheCanvas.restore()
 
@@ -667,9 +833,6 @@ class InkCanvasView(context: Context) : View(context) {
         val sStart = shapeStart
         val sCurr = shapeCurrent
         if (sStart != null && sCurr != null && activeTool == PenTool.SHAPES) {
-            val isClosed = activeShapeKind == ShapeKind.RECTANGLE ||
-                activeShapeKind == ShapeKind.OVAL ||
-                activeShapeKind == ShapeKind.TRIANGLE
             PaperRenderer.drawShape(
                 canvas,
                 ShapeElement(
@@ -681,8 +844,8 @@ class InkCanvasView(context: Context) : View(context) {
                     colorArgb = activeColorArgb,
                     strokeWidth = activeStrokeWidth,
                     opacity = activeOpacity,
-                    filled = shapeFillEnabled && isClosed,
-                    fillAlpha = 0.11f
+                    filled = shapeFillEnabled && activeShapeKind.isClosedFillable,
+                    fillAlpha = activeShapeKind.preferredFillAlpha
                 )
             )
         }
@@ -796,6 +959,31 @@ class InkCanvasView(context: Context) : View(context) {
         val actionPointerId = event.getPointerId(actionIdx)
         val actionToolType = event.getToolType(actionIdx)
 
+        // 0. Continue active direct photo move/resize gesture cleanly
+        if (photoDragMode != PhotoDragMode.NONE && photoDragPointerId != MotionEvent.INVALID_POINTER_ID) {
+            when (action) {
+                MotionEvent.ACTION_MOVE -> {
+                    val idx = event.findPointerIndex(photoDragPointerId)
+                    if (idx >= 0) updatePhotoDrag(event.getX(idx), event.getY(idx))
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> finishPhotoDrag()
+                MotionEvent.ACTION_POINTER_UP -> {
+                    if (actionPointerId == photoDragPointerId) finishPhotoDrag()
+                }
+            }
+            return true
+        }
+
+        // 0b. Direct handle grab on the currently selected photo (works even while a pen tool is active!)
+        if ((action == MotionEvent.ACTION_DOWN) && activePhotoId != null && !isDrawingStroke) {
+            val wp = screenToWorld(event.getX(actionIdx), event.getY(actionIdx))
+            val handleHit = hitTestActivePhotoHandle(wp.x, wp.y)
+            if (handleHit != null) {
+                beginPhotoDrag(handleHit.first, handleHit.second, wp, actionPointerId)
+                return true
+            }
+        }
+
         // 1. PRIORITY: If a STYLUS or HARDWARE ERASER touches down (even if a palm landed first!),
         //    immediately lock drawingPointerId to the stylus and ignore all palm fingers!
         if (isHandwritingEnabled && (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) &&
@@ -867,15 +1055,13 @@ class InkCanvasView(context: Context) : View(context) {
             val midY = (event.getY(0) + event.getY(1)) / 2f
             val dx = midX - lastTouchX
             val dy = midY - lastTouchY
-            val clamped = ZoomController.clampPan(
-                panX + dx, panY + dy, canvasScale,
-                currentPage.width, currentPage.height, width.toFloat(), height.toFloat()
-            )
+            val clamped = clampCurrentPan(panX + dx, panY + dy)
             panX = clamped.first
             panY = clamped.second
             lastTouchX = midX
             lastTouchY = midY
             isViewportTransforming = true
+            maybeSwitchPageOnVerticalScroll()
             scheduleSettle()
             invalidate()
             return true
@@ -963,11 +1149,9 @@ class InkCanvasView(context: Context) : View(context) {
             tool == PenTool.TEXT_BOX -> {
                 val wp = screenToWorld(event.getX(idx), event.getY(idx))
                 val existing = findTextBoxAt(wp.x, wp.y)
-                listener?.onRequestTextBoxAt(
-                    existing?.x ?: wp.x.coerceIn(24f, currentPage.width - 260f),
-                    existing?.y ?: wp.y.coerceIn(24f, currentPage.height - 120f),
-                    existing
-                )
+                val tx = existing?.x ?: if (isInfiniteCurrentPage()) wp.x else wp.x.coerceIn(24f, (currentPage.width - 260f).coerceAtLeast(24f))
+                val ty = existing?.y ?: if (isInfiniteCurrentPage()) wp.y else wp.y.coerceIn(24f, (currentPage.height - 120f).coerceAtLeast(24f))
+                listener?.onRequestTextBoxAt(tx, ty, existing)
             }
             else -> Unit
         }
@@ -1232,9 +1416,6 @@ class InkCanvasView(context: Context) : View(context) {
         val start = shapeStart
         val wp = screenToWorld(event.getX(idx), event.getY(idx))
         if (start != null && hypot((wp.x - start.x).toDouble(), (wp.y - start.y).toDouble()) >= 12.0) {
-            val isClosed = activeShapeKind == ShapeKind.RECTANGLE ||
-                activeShapeKind == ShapeKind.OVAL ||
-                activeShapeKind == ShapeKind.TRIANGLE
             val shape = ShapeElement(
                 kind = activeShapeKind,
                 startX = start.x,
@@ -1244,8 +1425,8 @@ class InkCanvasView(context: Context) : View(context) {
                 colorArgb = activeColorArgb,
                 strokeWidth = activeStrokeWidth,
                 opacity = activeOpacity,
-                filled = shapeFillEnabled && isClosed,
-                fillAlpha = 0.11f
+                filled = shapeFillEnabled && activeShapeKind.isClosedFillable,
+                fillAlpha = activeShapeKind.preferredFillAlpha
             )
             val updated = currentPage.copy(shapes = currentPage.shapes + shape)
             currentPage = updated
@@ -1325,7 +1506,14 @@ class InkCanvasView(context: Context) : View(context) {
             lassoPathPoints.clear()
             val hitPhoto = findPhotoAt(wp.x, wp.y)
             if (hitPhoto != null) {
+                activePhotoId = hitPhoto.id
+                dryCacheDirty = true
+                listener?.onActivePhotoChanged(hitPhoto)
                 listener?.onPhotoTapped(hitPhoto)
+            } else if (activePhotoId != null) {
+                activePhotoId = null
+                dryCacheDirty = true
+                listener?.onActivePhotoChanged(null)
             }
         }
         invalidate()
@@ -1358,12 +1546,16 @@ class InkCanvasView(context: Context) : View(context) {
                 cropCurrentWorld = null
                 invalidate()
                 if (s != null) {
-                    val rect = RectF(
-                        min(s.x, e.x).coerceIn(0f, currentPage.width),
-                        min(s.y, e.y).coerceIn(0f, currentPage.height),
-                        max(s.x, e.x).coerceIn(0f, currentPage.width),
-                        max(s.y, e.y).coerceIn(0f, currentPage.height)
-                    )
+                    val rect = if (isInfiniteCurrentPage()) {
+                        RectF(min(s.x, e.x), min(s.y, e.y), max(s.x, e.x), max(s.y, e.y))
+                    } else {
+                        RectF(
+                            min(s.x, e.x).coerceIn(0f, currentPage.width),
+                            min(s.y, e.y).coerceIn(0f, currentPage.height),
+                            max(s.x, e.x).coerceIn(0f, currentPage.width),
+                            max(s.y, e.y).coerceIn(0f, currentPage.height)
+                        )
+                    }
                     if (rect.width() >= 20f && rect.height() >= 20f) {
                         listener?.onRegionCaptured(rect)
                     }
@@ -1376,6 +1568,21 @@ class InkCanvasView(context: Context) : View(context) {
     private fun handleReadPanTouch(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                val wp = screenToWorld(event.x, event.y)
+                val handleHit = hitTestActivePhotoHandle(wp.x, wp.y)
+                if (handleHit != null) {
+                    beginPhotoDrag(handleHit.first, handleHit.second, wp, event.getPointerId(0))
+                    return true
+                }
+                val bodyPhoto = findPhotoAt(wp.x, wp.y)
+                if (bodyPhoto != null && !multiTouchPanActive && focusedPhotoId == null) {
+                    activePhotoId = bodyPhoto.id
+                    dryCacheDirty = true
+                    listener?.onActivePhotoChanged(bodyPhoto)
+                    beginPhotoDrag(bodyPhoto, PhotoDragMode.MOVE, wp, event.getPointerId(0))
+                    invalidate()
+                    return true
+                }
                 activePanPointerId = event.getPointerId(0)
                 lastTouchX = event.x
                 lastTouchY = event.y
@@ -1394,15 +1601,13 @@ class InkCanvasView(context: Context) : View(context) {
                         }
                         val dx = x - lastTouchX
                         val dy = y - lastTouchY
-                        val clamped = ZoomController.clampPan(
-                            panX + dx, panY + dy, canvasScale,
-                            currentPage.width, currentPage.height, width.toFloat(), height.toFloat()
-                        )
+                        val clamped = clampCurrentPan(panX + dx, panY + dy)
                         panX = clamped.first
                         panY = clamped.second
                         lastTouchX = x
                         lastTouchY = y
                         isViewportTransforming = true
+                        maybeSwitchPageOnVerticalScroll()
                         scheduleSettle()
                         invalidate()
                     }
@@ -1413,8 +1618,16 @@ class InkCanvasView(context: Context) : View(context) {
                     val wp = screenToWorld(event.x, event.y)
                     val hitPhoto = findPhotoAt(wp.x, wp.y)
                     if (hitPhoto != null) {
+                        activePhotoId = hitPhoto.id
+                        dryCacheDirty = true
+                        listener?.onActivePhotoChanged(hitPhoto)
                         listener?.onPhotoTapped(hitPhoto)
                     } else {
+                        if (activePhotoId != null) {
+                            activePhotoId = null
+                            dryCacheDirty = true
+                            listener?.onActivePhotoChanged(null)
+                        }
                         val hitTb = findTextBoxAt(wp.x, wp.y)
                         if (hitTb != null) {
                             listener?.onRequestTextBoxAt(hitTb.x, hitTb.y, hitTb)
@@ -1426,6 +1639,95 @@ class InkCanvasView(context: Context) : View(context) {
             }
         }
         return true
+    }
+
+    private fun hitTestActivePhotoHandle(wx: Float, wy: Float): Pair<PhotoElement, PhotoDragMode>? {
+        val photo = currentPage.photos.firstOrNull { it.id == activePhotoId } ?: return null
+        val inv = 1f / canvasScale.coerceAtLeast(0.5f)
+        val r = 24f * inv
+        val left = photo.x
+        val top = photo.y
+        val right = photo.x + photo.width
+        val bottom = photo.y + photo.height
+        val cx = (left + right) * 0.5f
+
+        return when {
+            hypot((wx - left).toDouble(), (wy - top).toDouble()) <= r -> photo to PhotoDragMode.RESIZE_TL
+            hypot((wx - right).toDouble(), (wy - top).toDouble()) <= r -> photo to PhotoDragMode.RESIZE_TR
+            hypot((wx - left).toDouble(), (wy - bottom).toDouble()) <= r -> photo to PhotoDragMode.RESIZE_BL
+            hypot((wx - right).toDouble(), (wy - bottom).toDouble()) <= r -> photo to PhotoDragMode.RESIZE_BR
+            abs(wx - cx) <= 30f * inv && abs(wy - (top - 18f * inv)) <= 22f * inv -> photo to PhotoDragMode.MOVE
+            else -> null
+        }
+    }
+
+    private fun beginPhotoDrag(photo: PhotoElement, mode: PhotoDragMode, wp: PointF, pointerId: Int) {
+        activePhotoId = photo.id
+        photoDragMode = mode
+        photoDragPointerId = pointerId
+        photoDragStartWorld.set(wp.x, wp.y)
+        photoInitialRect.set(photo.x, photo.y, photo.x + photo.width, photo.y + photo.height)
+        photoMovedDuringDrag = false
+        isViewportTransforming = false
+        dryCacheDirty = true
+        invalidate()
+    }
+
+    private fun updatePhotoDrag(sx: Float, sy: Float) {
+        val id = activePhotoId ?: return
+        val wp = screenToWorld(sx, sy)
+        val dx = wp.x - photoDragStartWorld.x
+        val dy = wp.y - photoDragStartWorld.y
+        if (hypot(dx.toDouble(), dy.toDouble()) > 3.0) photoMovedDuringDrag = true
+
+        var l = photoInitialRect.left
+        var t = photoInitialRect.top
+        var r = photoInitialRect.right
+        var b = photoInitialRect.bottom
+        val minW = 80f
+        val minH = 60f
+
+        when (photoDragMode) {
+            PhotoDragMode.MOVE -> { l += dx; r += dx; t += dy; b += dy }
+            PhotoDragMode.RESIZE_TL -> { l = min(l + dx, r - minW); t = min(t + dy, b - minH) }
+            PhotoDragMode.RESIZE_TR -> { r = max(r + dx, l + minW); t = min(t + dy, b - minH) }
+            PhotoDragMode.RESIZE_BL -> { l = min(l + dx, r - minW); b = max(b + dy, t + minH) }
+            PhotoDragMode.RESIZE_BR -> { r = max(r + dx, l + minW); b = max(b + dy, t + minH) }
+            PhotoDragMode.NONE -> return
+        }
+
+        if (!isInfiniteCurrentPage() && photoDragMode == PhotoDragMode.MOVE) {
+            val w = r - l
+            val h = b - t
+            l = l.coerceIn(-currentPage.width * 0.25f, currentPage.width * 1.25f - w)
+            t = t.coerceIn(-currentPage.height * 0.25f, currentPage.height * 1.25f - h)
+            r = l + w
+            b = t + h
+        }
+
+        currentPage = currentPage.copy(
+            photos = currentPage.photos.map { ph ->
+                if (ph.id == id) ph.copy(x = l, y = t, width = (r - l).coerceAtLeast(minW), height = (b - t).coerceAtLeast(minH))
+                else ph
+            }
+        )
+        dryCacheDirty = true
+        invalidate()
+    }
+
+    private fun finishPhotoDrag() {
+        val active = getActivePhoto()
+        val moved = photoMovedDuringDrag
+        photoDragMode = PhotoDragMode.NONE
+        photoDragPointerId = MotionEvent.INVALID_POINTER_ID
+        photoMovedDuringDrag = false
+        isViewportTransforming = false
+        dryCacheDirty = true
+        if (moved) {
+            listener?.onPageMutated(currentPage, pushUndo = true)
+        }
+        listener?.onActivePhotoChanged(active)
+        invalidate()
     }
 
     private fun isPointNearSelection(wx: Float, wy: Float): Boolean {

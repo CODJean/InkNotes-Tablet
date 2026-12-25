@@ -5,6 +5,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -49,12 +52,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -196,7 +207,9 @@ fun BrushStudioDialog(
 @Composable
 fun CustomColorCreatorDialog(
     initialColorArgb: Long,
+    opacity: Float = 1.0f,
     customColors: List<Long>,
+    onOpacityChange: ((Float) -> Unit)? = null,
     onSelectAndAddColor: (Long) -> Unit,
     onRemoveCustomColor: (Long) -> Unit,
     onDismiss: () -> Unit
@@ -214,68 +227,147 @@ fun CustomColorCreatorDialog(
         mutableStateOf(String.format("#%06X", (previewArgbLong and 0xFFFFFFL)))
     }
 
+    fun pickFromWheel(pos: Offset, boxSize: Float) {
+        val r = (boxSize * 0.5f).coerceAtLeast(1f)
+        val dx = pos.x - r
+        val dy = pos.y - r
+        val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+        val angleDeg = ((Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())) + 360.0) % 360.0).toFloat()
+        hue = angleDeg
+        sat = (dist / r).coerceIn(0f, 1f)
+    }
+
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             shape = RoundedCornerShape(24.dp),
             color = palette.cardBg,
-            modifier = Modifier.width(460.dp)
+            modifier = Modifier.width(500.dp)
         ) {
             Column(
                 modifier = Modifier.padding(22.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text("Paleta y Creador de Colores", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                Text("Rueda Cromática y Paletas", fontWeight = FontWeight.Bold, fontSize = 18.sp)
 
-                // Live Preview + HEX input
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
+                    // Interactive 2D Circular HSV Color Wheel
                     Box(
                         modifier = Modifier
-                            .size(54.dp)
+                            .size(196.dp)
                             .clip(CircleShape)
-                            .background(Color(previewArgbLong))
                             .border(2.dp, palette.borderSubtle, CircleShape)
-                    )
-                    OutlinedTextField(
-                        value = hexText,
-                        onValueChange = { txt ->
-                            hexText = txt
-                            val clean = txt.trim().removePrefix("#")
-                            if (clean.length == 6) {
-                                runCatching {
-                                    val parsed = AndroidColor.parseColor("#$clean")
-                                    val hsv = FloatArray(3)
-                                    AndroidColor.colorToHSV(parsed, hsv)
-                                    hue = hsv[0]; sat = hsv[1]; value = hsv[2]
+                            .pointerInput(Unit) {
+                                detectTapGestures { offset -> pickFromWheel(offset, size.width.toFloat()) }
+                            }
+                            .pointerInput(Unit) {
+                                detectDragGestures { change, _ ->
+                                    change.consume()
+                                    pickFromWheel(change.position, size.width.toFloat())
                                 }
                             }
-                        },
-                        label = { Text("Código HEX") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
+                    ) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val r = size.minDimension * 0.5f
+                            val center = Offset(size.width * 0.5f, size.height * 0.5f)
+                            drawCircle(
+                                brush = Brush.sweepGradient(
+                                    listOf(
+                                        Color(0xFFFF0000),
+                                        Color(0xFFFFFF00),
+                                        Color(0xFF00FF00),
+                                        Color(0xFF00FFFF),
+                                        Color(0xFF0000FF),
+                                        Color(0xFFFF00FF),
+                                        Color(0xFFFF0000)
+                                    ),
+                                    center = center
+                                ),
+                                radius = r,
+                                center = center
+                            )
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    listOf(Color.White, Color.Transparent),
+                                    center = center,
+                                    radius = r
+                                ),
+                                radius = r,
+                                center = center
+                            )
+                            if (value < 0.99f) {
+                                drawCircle(
+                                    color = Color.Black.copy(alpha = (1f - value).coerceIn(0f, 0.92f)),
+                                    radius = r,
+                                    center = center
+                                )
+                            }
+                            // Active selection reticle
+                            val rad = hue * (PI / 180.0)
+                            val rx = center.x + (r * sat * cos(rad)).toFloat()
+                            val ry = center.y + (r * sat * sin(rad)).toFloat()
+                            drawCircle(Color.White, 10f, Offset(rx, ry), style = Stroke(3f))
+                            drawCircle(Color(previewArgbLong), 7f, Offset(rx, ry))
+                            drawCircle(Color.Black.copy(alpha = 0.5f), 11f, Offset(rx, ry), style = Stroke(1.2f))
+                        }
+                    }
 
-                Text("Matiz (${hue.roundToInt()}°)", fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                Slider(value = hue, onValueChange = { hue = it }, valueRange = 0f..360f)
-                Text("Saturación (${(sat * 100).roundToInt()}%)", fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                Slider(value = sat, onValueChange = { sat = it }, valueRange = 0f..1f)
-                Text("Brillo (${(value * 100).roundToInt()}%)", fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                Slider(value = value, onValueChange = { value = it }, valueRange = 0.05f..1f)
+                    // Preview, HEX, Brightness & Opacity
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(previewArgbLong))
+                                    .border(2.dp, palette.borderSubtle, CircleShape)
+                            )
+                            OutlinedTextField(
+                                value = hexText,
+                                onValueChange = { txt ->
+                                    hexText = txt
+                                    val clean = txt.trim().removePrefix("#")
+                                    if (clean.length == 6) {
+                                        runCatching {
+                                            val parsed = AndroidColor.parseColor("#$clean")
+                                            val hsv = FloatArray(3)
+                                            AndroidColor.colorToHSV(parsed, hsv)
+                                            hue = hsv[0]; sat = hsv[1]; value = hsv[2]
+                                        }
+                                    }
+                                },
+                                label = { Text("HEX", fontSize = 11.sp) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
 
-                Button(
-                    onClick = { onSelectAndAddColor(previewArgbLong); onDismiss() },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Añadir y usar este color")
+                        Text("Brillo (${(value * 100).roundToInt()}%)", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Slider(value = value, onValueChange = { value = it }, valueRange = 0.05f..1f)
+
+                        if (onOpacityChange != null) {
+                            Text("Opacidad (${(opacity * 100).roundToInt()}%)", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            Slider(value = opacity.coerceIn(0.15f, 1f), onValueChange = onOpacityChange, valueRange = 0.15f..1f)
+                        }
+
+                        Button(
+                            onClick = { onSelectAndAddColor(previewArgbLong); onDismiss() },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Usar este color", fontSize = 13.sp)
+                        }
+                    }
                 }
 
                 if (customColors.isNotEmpty()) {
                     HorizontalDivider()
-                    Text("Mis colores guardados (toca para usar)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Mis colores guardados", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         customColors.forEach { c ->
                             Box(
@@ -294,16 +386,17 @@ fun CustomColorCreatorDialog(
                 }
 
                 HorizontalDivider()
-                CURATED_STUDY_PALETTES.forEach { (title, colors) ->
-                    Text(title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.textSecondary)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("8 Paletas curadas (toca un color)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                STUDIO_COLOR_PALETTES.forEach { (title, colors) ->
+                    Text(title, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = palette.textSecondary)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         colors.forEach { c ->
                             Box(
                                 modifier = Modifier
-                                    .size(30.dp)
+                                    .size(28.dp)
                                     .clip(CircleShape)
                                     .background(Color(c))
-                                    .border(1.dp, Color.Black.copy(alpha = 0.16f), CircleShape)
+                                    .border(1.dp, palette.textSecondary.copy(alpha = 0.35f), CircleShape)
                                     .clickable { onSelectAndAddColor(c); onDismiss() }
                             )
                         }

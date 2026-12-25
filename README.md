@@ -4,7 +4,23 @@ Aplicación nativa de Android (**Kotlin + Jetpack Compose + Hardware-Accelerated
 
 ## Descargar APK
 
-- **[Descargar InkNotes-Tablet.apk (v1.3.3)](https://github.com/CODJean/InkNotes-Tablet/releases/download/v1.3.3/InkNotes-Tablet.apk)**
+- **[Descargar InkNotes-Tablet.apk (v1.4.0)](https://github.com/CODJean/InkNotes-Tablet/releases/download/v1.4.0/InkNotes-Tablet.apk)**
+
+## Novedades en `v1.4.0`
+
+- **Barra de herramientas ilustrada, movible y personalizable** (diseño de doble cápsula oscura con herramientas realistas):
+  - **Cápsula izquierda**: ilustraciones vectoriales naturales de pluma, subrayador biselado, pincel, **lápiz de madera con grafito**, caligráfica, bolígrafo, formas, borrador de goma bicolor, lazo, texto y láser; la herramienta activa se eleva suavemente.
+  - **Arrastrable (`⋮⋮`)** a cualquier parte de la pantalla (doble toque para centrar) + menú de personalización para reordenar, ocultar/mostrar herramientas y alternar modo compacto o cápsula inferior.
+  - **Cápsula derecha**: cuadrícula `2 × 5` de colores con check `✓`, disco arcoíris de **Rueda Cromática 2D**, ranura personalizada `+`, botón de **8 paletas** y puntos paginadores para deslizar entre paletas.
+  - **Cápsula inferior rápida** (`Borrar`, `Deshacer`, `Rehacer`), **regla lateral derecha** para saltar rápido de página y botón **Lienzo limpio**.
+- **Tamaños de papel configurables y Pizarra sin final (`∞`)**:
+  - `A4`, `A3`, `A5`, `Carta`, `Oficio`, `Tablet 16:10`, `Cuadrado 1:1` y **`Pizarra sin final`** con plantilla (cuadrícula/puntos/rayado) infinita al desplazarte y exportación PDF ajustada automáticamente al contenido.
+- **Lápiz de grafito realista**: textura procedural de grano de papel (`BitmapShader`) modulada por presión e inclinación con halo suave de grafito seco.
+- **24 Figuras vectoriales + detección compleja al mantener (`Hold-to-Shape`)**:
+  - Flecha con relleno (`BLOCK_ARROW`), Flecha doble, **Resistencia (Ω)**, Condensador, Bobina/Inductor, Diodo, Fuente DC (`+/-`), Tierra (`GND`), Ejes `X/Y`, Onda senoidal, Rectángulo redondeado, Triángulo rectángulo, Rombo, Paralelogramo, Pentágono, Hexágono, Estrella, Cilindro y Bocadillo.
+- **Fotos interactivas**: muévelas y redimensiónalas directamente sobre el lienzo con sus 4 tiradores de esquina, más **recorte interactivo** (`Recortar`) con proporciones `Libre`, `1:1`, `4:3` y `16:9`.
+- **Guardar capturas en el dispositivo**: en el diálogo de recorte puedes guardar directamente en **Galería (`Imágenes/InkNotes`)** o elegir cualquier carpeta.
+- **Cambio continuo de página al subir o bajar**: las páginas adyacentes se apilan verticalmente y se cambian suavemente al desplazarte sin tener que pulsar flechas.
 
 ## Novedades en `v1.3.3`
 

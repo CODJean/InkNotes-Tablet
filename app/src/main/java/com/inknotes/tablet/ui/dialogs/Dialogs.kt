@@ -75,6 +75,7 @@ import com.inknotes.tablet.data.AppSettings
 import com.inknotes.tablet.model.CoverStyle
 import com.inknotes.tablet.model.NotePage
 import com.inknotes.tablet.model.PageOrientation
+import com.inknotes.tablet.model.PaperSize
 import com.inknotes.tablet.model.PaperTemplate
 import com.inknotes.tablet.model.PaperTone
 import com.inknotes.tablet.model.PhotoElement
@@ -437,16 +438,17 @@ fun DriveSyncDialog(
 @Composable
 fun NewNotebookDialog(
     onDismiss: () -> Unit,
-    onCreate: (String, CoverStyle, PaperTemplate, PaperTone, PageOrientation) -> Unit
+    onCreate: (String, CoverStyle, PaperTemplate, PaperTone, PageOrientation, PaperSize) -> Unit
 ) {
     var title by remember { mutableStateOf("") }
     var cover by remember { mutableStateOf(CoverStyle.CLASSIC_NAVY) }
     var template by remember { mutableStateOf(PaperTemplate.RULED) }
     var tone by remember { mutableStateOf(PaperTone.GOODNOTES_CREAM) }
     var orientation by remember { mutableStateOf(PageOrientation.PORTRAIT) }
+    var paperSize by remember { mutableStateOf(PaperSize.A4) }
 
     Dialog(onDismissRequest = onDismiss) {
-        Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface, modifier = Modifier.width(500.dp)) {
+        Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface, modifier = Modifier.width(520.dp)) {
             Column(
                 modifier = Modifier.padding(24.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -480,6 +482,24 @@ fun NewNotebookDialog(
                     }
                 }
 
+                Text("Tamaño de papel / Pizarra", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    PaperSize.entries.forEach { ps ->
+                        FilterChip(
+                            selected = paperSize == ps,
+                            onClick = { paperSize = ps },
+                            label = {
+                                Text(
+                                    if (ps.isInfinite) "∞ ${ps.labelEs}" else ps.labelEs,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (ps.isInfinite) FontWeight.Bold else FontWeight.Normal
+                                )
+                            }
+                        )
+                    }
+                }
+                Text(paperSize.subtitleEs, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
                 Text("Plantilla de papel", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     PaperTemplate.entries.forEach { tpl ->
@@ -502,21 +522,23 @@ fun NewNotebookDialog(
                     }
                 }
 
-                Text("Orientación", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PageOrientation.entries.forEach { o ->
-                        FilterChip(
-                            selected = orientation == o,
-                            onClick = { orientation = o },
-                            label = { Text(o.label, fontSize = 12.sp) }
-                        )
+                if (!paperSize.isInfinite && paperSize != PaperSize.SQUARE) {
+                    Text("Orientación", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PageOrientation.entries.forEach { o ->
+                            FilterChip(
+                                selected = orientation == o,
+                                onClick = { orientation = o },
+                                label = { Text(o.label, fontSize = 12.sp) }
+                            )
+                        }
                     }
                 }
 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = onDismiss) { Text("Cancelar") }
                     Spacer(Modifier.width(8.dp))
-                    Button(onClick = { onCreate(title.ifBlank { "Nuevo Cuaderno" }, cover, template, tone, orientation) }) {
+                    Button(onClick = { onCreate(title.ifBlank { "Nuevo Cuaderno" }, cover, template, tone, orientation, paperSize) }) {
                         Text("Crear cuaderno")
                     }
                 }
@@ -530,17 +552,39 @@ fun NewNotebookDialog(
 fun AddPageDialog(
     defaultTemplate: PaperTemplate,
     defaultTone: PaperTone,
+    defaultPaperSize: PaperSize = PaperSize.A4,
+    defaultOrientation: PageOrientation = PageOrientation.PORTRAIT,
     onDismiss: () -> Unit,
-    onAdd: (PaperTemplate, PaperTone) -> Unit
+    onAdd: (PaperTemplate, PaperTone, PaperSize, PageOrientation) -> Unit
 ) {
     var template by remember { mutableStateOf(defaultTemplate) }
     var tone by remember { mutableStateOf(defaultTone) }
+    var paperSize by remember { mutableStateOf(defaultPaperSize) }
+    var orientation by remember { mutableStateOf(defaultOrientation) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Añadir nueva página") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Tamaño de papel", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    PaperSize.entries.forEach { ps ->
+                        FilterChip(
+                            selected = paperSize == ps,
+                            onClick = { paperSize = ps },
+                            label = { Text(if (ps.isInfinite) "∞ ${ps.labelEs}" else ps.labelEs, fontSize = 12.sp) }
+                        )
+                    }
+                }
+                if (!paperSize.isInfinite && paperSize != PaperSize.SQUARE) {
+                    Text("Orientación", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        PageOrientation.entries.forEach { o ->
+                            FilterChip(selected = orientation == o, onClick = { orientation = o }, label = { Text(o.label) })
+                        }
+                    }
+                }
                 Text("Plantilla", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     PaperTemplate.entries.forEach { tpl ->
@@ -556,7 +600,71 @@ fun AddPageDialog(
             }
         },
         confirmButton = {
-            Button(onClick = { onAdd(template, tone); onDismiss() }) { Text("Añadir") }
+            Button(onClick = { onAdd(template, tone, paperSize, orientation); onDismiss() }) { Text("Añadir") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } }
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun PageSetupDialog(
+    currentPage: NotePage,
+    onApply: (PaperSize, PageOrientation, PaperTemplate, PaperTone) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val initialOrientation = if (currentPage.width > currentPage.height) PageOrientation.LANDSCAPE else PageOrientation.PORTRAIT
+    var paperSize by remember(currentPage.id) { mutableStateOf(if (currentPage.isInfiniteBoard) PaperSize.INFINITE_BOARD else currentPage.paperSize) }
+    var orientation by remember(currentPage.id) { mutableStateOf(initialOrientation) }
+    var template by remember(currentPage.id) { mutableStateOf(currentPage.template) }
+    var tone by remember(currentPage.id) { mutableStateOf(currentPage.tone) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Tamaño y estilo de esta hoja") },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Tamaño de papel / Pizarra sin final", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    PaperSize.entries.forEach { ps ->
+                        FilterChip(
+                            selected = paperSize == ps,
+                            onClick = { paperSize = ps },
+                            label = {
+                                Text(
+                                    if (ps.isInfinite) "∞ ${ps.labelEs}" else ps.labelEs,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (ps.isInfinite) FontWeight.Bold else FontWeight.Normal
+                                )
+                            }
+                        )
+                    }
+                }
+                Text(paperSize.subtitleEs, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (!paperSize.isInfinite && paperSize != PaperSize.SQUARE && currentPage.pdfPageIndex == null) {
+                    Text("Orientación", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        PageOrientation.entries.forEach { o ->
+                            FilterChip(selected = orientation == o, onClick = { orientation = o }, label = { Text(o.label) })
+                        }
+                    }
+                }
+                Text("Plantilla", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    PaperTemplate.entries.forEach { tpl ->
+                        FilterChip(selected = template == tpl, onClick = { template = tpl }, label = { Text(tpl.label) })
+                    }
+                }
+                Text("Tono del papel", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    PaperTone.entries.forEach { pt ->
+                        FilterChip(selected = tone == pt, onClick = { tone = pt }, label = { Text(pt.label) })
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onApply(paperSize, orientation, template, tone); onDismiss() }) { Text("Aplicar") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } }
     )
@@ -663,7 +771,11 @@ fun PageThumbnailsDialog(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    if (page.pdfPageIndex != null) "PDF ${page.pdfPageIndex + 1}" else page.template.label,
+                                    when {
+                                        page.pdfPageIndex != null -> "PDF ${page.pdfPageIndex + 1}"
+                                        page.isInfiniteBoard || page.paperSize.isInfinite -> "Pizarra ∞"
+                                        else -> "${page.paperSize.labelEs} · ${page.template.label}"
+                                    },
                                     fontSize = 11.sp,
                                     color = Color(page.tone.defaultInkHex).copy(alpha = 0.65f)
                                 )
@@ -806,7 +918,9 @@ fun RegionCaptureResultDialog(
     capture: PendingRegionCapture,
     onDismiss: () -> Unit,
     onInsertCurrentPage: () -> Unit,
-    onInsertNewPage: () -> Unit
+    onInsertNewPage: () -> Unit,
+    onSaveToGallery: () -> Unit,
+    onSaveToChosenFolder: () -> Unit
 ) {
     val preview = remember(capture.jpegBytes) {
         BitmapFactory.decodeByteArray(capture.jpegBytes, 0, capture.jpegBytes.size)?.asImageBitmap()
@@ -815,7 +929,7 @@ fun RegionCaptureResultDialog(
         onDismissRequest = onDismiss,
         title = { Text("Captura lista") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 if (preview != null) {
                     Image(
                         bitmap = preview,
@@ -823,7 +937,7 @@ fun RegionCaptureResultDialog(
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(190.dp)
+                            .height(180.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
                     )
@@ -834,8 +948,15 @@ fun RegionCaptureResultDialog(
                 OutlinedButton(onClick = onInsertNewPage, modifier = Modifier.fillMaxWidth()) {
                     Text("Insertar en una nueva página")
                 }
+                HorizontalDivider()
+                OutlinedButton(onClick = onSaveToGallery, modifier = Modifier.fillMaxWidth()) {
+                    Text("Guardar en Galería (Imágenes/InkNotes)")
+                }
+                OutlinedButton(onClick = onSaveToChosenFolder, modifier = Modifier.fillMaxWidth()) {
+                    Text("Elegir carpeta donde guardar…")
+                }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Descartar") } }
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Cerrar") } }
     )
 }

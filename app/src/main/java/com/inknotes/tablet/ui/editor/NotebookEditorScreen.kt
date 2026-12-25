@@ -3,15 +3,13 @@ package com.inknotes.tablet.ui.editor
 import android.graphics.Bitmap
 import android.graphics.RectF
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,45 +21,37 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.NoteAdd
 import androidx.compose.material.icons.automirrored.rounded.Redo
+import androidx.compose.material.icons.automirrored.rounded.RotateRight
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.AllInclusive
+import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
-import androidx.compose.material.icons.rounded.AutoFixOff
-import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.CameraAlt
-import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudUpload
-import androidx.compose.material.icons.rounded.Create
 import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Draw
-import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EditOff
-import androidx.compose.material.icons.rounded.Gesture
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.GridView
-import androidx.compose.material.icons.rounded.Highlight
-import androidx.compose.material.icons.rounded.HistoryEdu
-import androidx.compose.material.icons.rounded.LineWeight
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PanTool
 import androidx.compose.material.icons.rounded.PictureAsPdf
-import androidx.compose.material.icons.rounded.RadioButtonChecked
-import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.Button
@@ -80,16 +70,17 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -108,31 +99,6 @@ import com.inknotes.tablet.ui.UiState
 import com.inknotes.tablet.ui.theme.LocalInkPalette
 import kotlin.math.roundToInt
 
-private val DEFAULT_QUICK_COLORS = listOf(
-    0xFF111827L, // Negro tinta
-    0xFF1B4FD8L, // Azul zafiro
-    0xFFDC2626L, // Rojo
-    0xFF059669L, // Verde esmeralda
-    0xFF7C3AEDL, // Morado
-    0xFFFDE047L, // Amarillo subrayador
-    0xFF67E8F9L, // Cian pastel
-    0xFFF9A8D4L  // Rosa pastel
-)
-
-private fun toolIcon(tool: PenTool): ImageVector = when (tool) {
-    PenTool.FOUNTAIN_PEN -> Icons.Rounded.Create
-    PenTool.BALLPOINT_PEN -> Icons.Rounded.Gesture
-    PenTool.CALLIGRAPHY_PEN -> Icons.Rounded.HistoryEdu
-    PenTool.BRUSH_PEN -> Icons.Rounded.Brush
-    PenTool.PENCIL -> Icons.Rounded.Edit
-    PenTool.HIGHLIGHTER -> Icons.Rounded.Highlight
-    PenTool.ERASER_STROKE, PenTool.ERASER_AREA -> Icons.Rounded.AutoFixOff
-    PenTool.SHAPES -> Icons.Rounded.Category
-    PenTool.LASSO -> Icons.Rounded.SelectAll
-    PenTool.TEXT_BOX -> Icons.Rounded.TextFields
-    PenTool.LASER_POINTER -> Icons.Rounded.RadioButtonChecked
-}
-
 @Composable
 fun NotebookEditorScreen(
     state: UiState,
@@ -142,8 +108,11 @@ fun NotebookEditorScreen(
     onCloseTab: (String) -> Unit,
     onShowThumbnails: () -> Unit,
     onShowAddPage: () -> Unit,
+    onShowPageSetup: () -> Unit,
     onPrevPage: () -> Unit,
     onNextPage: () -> Unit,
+    onJumpToPage: (Int) -> Unit,
+    onScrollToAdjacentPage: (Int) -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onToggleHandwriting: () -> Unit,
@@ -165,10 +134,20 @@ fun NotebookEditorScreen(
     onToggleAutoStraightHighlighter: (Boolean) -> Unit,
     onToggleEraseHighlighterOnly: (Boolean) -> Unit,
     onToggleShapeFill: (Boolean) -> Unit,
+    onUpdateToolbarOffset: (Float, Float) -> Unit,
+    onResetToolbarPosition: () -> Unit,
+    onMoveToolInToolbar: (PenTool, Int) -> Unit,
+    onToggleToolVisibility: (PenTool) -> Unit,
+    onUpdateToolbarAppearance: (Boolean, Boolean) -> Unit,
+    onSelectActivePalette: (Int) -> Unit,
     onClearPageInk: () -> Unit,
     onToggleCaptureMode: (Boolean) -> Unit,
     onRequestTakePhoto: () -> Unit,
     onRequestPickPhoto: () -> Unit,
+    onRequestCropPhoto: (PhotoElement) -> Unit,
+    onRotatePhoto90: (String) -> Unit,
+    onDeletePhoto: (String) -> Unit,
+    onActivePhotoChanged: (PhotoElement?) -> Unit,
     onToggleAiPanel: () -> Unit,
     onRequestExportPdf: () -> Unit,
     onRequestSharePdf: () -> Unit,
@@ -191,296 +170,348 @@ fun NotebookEditorScreen(
 ) {
     val activeTab = state.activeTab ?: return
     val activePage = state.activePage ?: return
+    val prevPage = activeTab.pages.getOrNull(activeTab.currentPageIndex - 1)
+    val nextPage = activeTab.pages.getOrNull(activeTab.currentPageIndex + 1)
+    val activePhoto = state.activePhotoId?.let { id -> activePage.photos.firstOrNull { it.id == id } }
     val palette = LocalInkPalette.current
+    val density = LocalDensity.current
 
     var canvasRef by remember { mutableStateOf<InkCanvasView?>(null) }
     var showZoomMenu by remember { mutableStateOf(false) }
     var showMediaMenu by remember { mutableStateOf(false) }
     var showExportMenu by remember { mutableStateOf(false) }
-    var showShapeMenu by remember { mutableStateOf(false) }
+    var cleanCanvasMode by remember { mutableStateOf(false) }
 
-    // Samsung Notes + GoodNotes Studio popovers
+    // Studio popovers
     var showBrushStudio by remember { mutableStateOf(false) }
     var showColorCreator by remember { mutableStateOf(false) }
     var showEraserStudio by remember { mutableStateOf(false) }
+    var showShapeStudio by remember { mutableStateOf(false) }
     var showSmartAssist by remember { mutableStateOf(false) }
+    var showToolbarCustomize by remember { mutableStateOf(false) }
+
+    // Persistent movable toolbar drag offsets (in px derived from dp)
+    var localOffsetXDp by remember { mutableFloatStateOf(state.settings.toolbarOffsetXDp) }
+    var localOffsetYDp by remember { mutableFloatStateOf(state.settings.toolbarOffsetYDp) }
+    LaunchedEffect(state.settings.toolbarOffsetXDp, state.settings.toolbarOffsetYDp) {
+        localOffsetXDp = state.settings.toolbarOffsetXDp
+        localOffsetYDp = state.settings.toolbarOffsetYDp
+    }
 
     val customColors = state.settings.parsedCustomColors()
-    val allSwatches = remember(customColors) { (customColors + DEFAULT_QUICK_COLORS).distinct().take(14) }
-    val presets = state.settings.parsedBrushPresets()
+    val visibleTools = remember(state.settings.toolbarOrderCsv, state.settings.hiddenToolsCsv) {
+        state.settings.orderedVisibleTools()
+    }
+    val allToolsOrdered = remember(state.settings.toolbarOrderCsv) {
+        state.settings.orderedAllTools()
+    }
+    val isEraser = state.activeTool == PenTool.ERASER_STROKE || state.activeTool == PenTool.ERASER_AREA
+    val isInfinite = activePage.isInfiniteBoard || activePage.paperSize.isInfinite
 
     Column(modifier = Modifier.fillMaxSize().background(palette.deskBackground)) {
-        // 1. Open Document Tabs Strip (cohesive theme palette)
-        Surface(color = palette.tabBarBg, tonalElevation = 0.dp) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(38.dp)
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                state.openTabs.forEach { tab ->
-                    val isSelected = tab.meta.id == activeTab.meta.id
-                    Surface(
-                        color = if (isSelected) palette.topChromeBg else Color.Transparent,
-                        shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
-                        border = if (isSelected) BorderStroke(1.dp, palette.borderSubtle) else null,
-                        modifier = Modifier
-                            .height(32.dp)
-                            .clickable { onSelectTab(tab.meta.id) }
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(start = 12.dp, end = 4.dp)
-                        ) {
-                            Icon(
-                                if (tab.meta.hasSourcePdf) Icons.Rounded.PictureAsPdf else Icons.AutoMirrored.Rounded.MenuBook,
-                                contentDescription = null,
-                                tint = if (isSelected) palette.primaryAccent else palette.textSecondary,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                tab.meta.title,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                fontSize = 12.sp,
-                                color = if (isSelected) palette.textPrimary else palette.textSecondary,
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                modifier = Modifier.width(130.dp)
-                            )
-                            IconButton(
-                                onClick = { onCloseTab(tab.meta.id) },
-                                modifier = Modifier.size(22.dp)
-                            ) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Cerrar pestaña", tint = palette.textSecondary, modifier = Modifier.size(14.dp))
-                            }
-                        }
-                    }
-                }
-                IconButton(onClick = onBackToLibrary, modifier = Modifier.size(30.dp)) {
-                    Icon(Icons.Rounded.Add, contentDescription = "Abrir otro documento", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
-                }
-            }
-        }
-
-        // 2. Unified Top Action Bar
-        Surface(color = palette.topChromeBg, shadowElevation = 2.dp) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(54.dp)
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                IconButton(onClick = onBackToLibrary) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Volver", tint = palette.textPrimary)
-                }
-                IconButton(onClick = onShowThumbnails) {
-                    Icon(Icons.Rounded.GridView, contentDescription = "Miniaturas", tint = palette.textPrimary)
-                }
-                IconButton(onClick = onUndo, enabled = state.canUndo) {
-                    Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = "Deshacer")
-                }
-                IconButton(onClick = onRedo, enabled = state.canRedo) {
-                    Icon(Icons.AutoMirrored.Rounded.Redo, contentDescription = "Rehacer")
-                }
-
-                VerticalDivider(modifier = Modifier.height(26.dp).padding(horizontal = 4.dp), color = palette.borderSubtle)
-
-                // Prominent Handwriting ON / OFF Toggle
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = if (state.isHandwritingEnabled) palette.primaryAccent else palette.tabBarBg,
-                    modifier = Modifier.clickable(onClick = onToggleHandwriting)
+        // 1. Open Document Tabs Strip (hidden in Clean Canvas distraction-free mode)
+        if (!cleanCanvasMode) {
+            Surface(color = palette.tabBarBg, tonalElevation = 0.dp) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(38.dp)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                    ) {
-                        Icon(
-                            if (state.isHandwritingEnabled) Icons.Rounded.Draw else Icons.Rounded.EditOff,
-                            contentDescription = null,
-                            tint = if (state.isHandwritingEnabled) MaterialTheme.colorScheme.onPrimary else palette.textPrimary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            if (state.isHandwritingEnabled) "Escritura ON" else "Lectura (OFF)",
-                            color = if (state.isHandwritingEnabled) MaterialTheme.colorScheme.onPrimary else palette.textPrimary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-
-                if (state.isHandwritingEnabled) {
-                    FilterChip(
-                        selected = state.stylusOnlyMode,
-                        onClick = onToggleStylusOnly,
-                        label = { Text(if (state.stylusOnlyMode) "Solo Stylus" else "Dedo+Stylus", fontSize = 12.sp) },
-                        leadingIcon = {
-                            Icon(
-                                if (state.stylusOnlyMode) Icons.Rounded.PanTool else Icons.Rounded.TouchApp,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    )
-                }
-
-                VerticalDivider(modifier = Modifier.height(26.dp).padding(horizontal = 4.dp), color = palette.borderSubtle)
-
-                // Zoom Pill (50% - 950%, supports Photo-Relative Focus!)
-                Box {
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = palette.primaryAccent.copy(alpha = if (state.isPhotoFocused) 0.22f else 0.10f),
-                        modifier = Modifier.clickable { showZoomMenu = true }
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                    state.openTabs.forEach { tab ->
+                        val isSelected = tab.meta.id == activeTab.meta.id
+                        Surface(
+                            color = if (isSelected) palette.topChromeBg else Color.Transparent,
+                            shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
+                            border = if (isSelected) BorderStroke(1.dp, palette.borderSubtle) else null,
+                            modifier = Modifier
+                                .height(32.dp)
+                                .clickable { onSelectTab(tab.meta.id) }
                         ) {
-                            Icon(Icons.Rounded.ZoomIn, contentDescription = null, tint = palette.primaryAccent, modifier = Modifier.size(17.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = if (state.isPhotoFocused) "Foto ${state.zoomPercent}%" else "${state.zoomPercent}%",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp,
-                                color = palette.primaryAccent
-                            )
-                        }
-                    }
-
-                    DropdownMenu(expanded = showZoomMenu, onDismissRequest = { showZoomMenu = false }) {
-                        Column(modifier = Modifier.width(260.dp).padding(12.dp)) {
-                            Text(
-                                if (state.isPhotoFocused) "Zoom sobre la foto (máx 950%)" else "Zoom de escritura (máx 950%)",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp
-                            )
-                            Text("${state.zoomPercent}% / ${ZoomController.MAX_WRITING_ZOOM_PERCENT}% máx", fontSize = 12.sp, color = palette.primaryAccent)
-                            Slider(
-                                value = state.zoomPercent.toFloat(),
-                                onValueChange = { pct -> canvasRef?.setZoomPercent(pct.toInt()) },
-                                valueRange = 50f..ZoomController.MAX_WRITING_ZOOM_PERCENT.toFloat()
-                            )
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                listOf(100, 200, 500, 950).forEach { preset ->
-                                    TextButton(onClick = { canvasRef?.setZoomPercent(preset); showZoomMenu = false }) {
-                                        Text("$preset%", fontWeight = if (preset == 950) FontWeight.Bold else FontWeight.Medium)
-                                    }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(start = 12.dp, end = 4.dp)
+                            ) {
+                                Icon(
+                                    if (tab.meta.hasSourcePdf) Icons.Rounded.PictureAsPdf else Icons.AutoMirrored.Rounded.MenuBook,
+                                    contentDescription = null,
+                                    tint = if (isSelected) palette.primaryAccent else palette.textSecondary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    tab.meta.title,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontSize = 12.sp,
+                                    color = if (isSelected) palette.textPrimary else palette.textSecondary,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                    modifier = Modifier.width(126.dp)
+                                )
+                                IconButton(
+                                    onClick = { onCloseTab(tab.meta.id) },
+                                    modifier = Modifier.size(22.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Cerrar pestaña", tint = palette.textSecondary, modifier = Modifier.size(14.dp))
                                 }
                             }
-                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                            TextButton(onClick = { canvasRef?.resetZoomFitPage(); showZoomMenu = false }, modifier = Modifier.fillMaxWidth()) {
-                                Text("Ajustar página completa (100%)")
+                        }
+                    }
+                    IconButton(onClick = onBackToLibrary, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Rounded.Add, contentDescription = "Abrir otro documento", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+
+            // 2. Unified Top Action Bar
+            Surface(color = palette.topChromeBg, shadowElevation = 2.dp) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    IconButton(onClick = onBackToLibrary) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Volver", tint = palette.textPrimary)
+                    }
+                    IconButton(onClick = onShowThumbnails) {
+                        Icon(Icons.Rounded.GridView, contentDescription = "Miniaturas", tint = palette.textPrimary)
+                    }
+                    IconButton(onClick = onUndo, enabled = state.canUndo) {
+                        Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = "Deshacer")
+                    }
+                    IconButton(onClick = onRedo, enabled = state.canRedo) {
+                        Icon(Icons.AutoMirrored.Rounded.Redo, contentDescription = "Rehacer")
+                    }
+
+                    VerticalDivider(modifier = Modifier.height(26.dp).padding(horizontal = 3.dp), color = palette.borderSubtle)
+
+                    // Prominent Handwriting ON / OFF Toggle
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = if (state.isHandwritingEnabled) palette.primaryAccent else palette.tabBarBg,
+                        modifier = Modifier.clickable(onClick = onToggleHandwriting)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                        ) {
+                            Icon(
+                                if (state.isHandwritingEnabled) Icons.Rounded.Draw else Icons.Rounded.EditOff,
+                                contentDescription = null,
+                                tint = if (state.isHandwritingEnabled) MaterialTheme.colorScheme.onPrimary else palette.textPrimary,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                if (state.isHandwritingEnabled) "Escritura ON" else "Lectura",
+                                color = if (state.isHandwritingEnabled) MaterialTheme.colorScheme.onPrimary else palette.textPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
+                    if (state.isHandwritingEnabled) {
+                        FilterChip(
+                            selected = state.stylusOnlyMode,
+                            onClick = onToggleStylusOnly,
+                            label = { Text(if (state.stylusOnlyMode) "Solo Stylus" else "Dedo+Stylus", fontSize = 11.sp) },
+                            leadingIcon = {
+                                Icon(
+                                    if (state.stylusOnlyMode) Icons.Rounded.PanTool else Icons.Rounded.TouchApp,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        )
+                    }
+
+                    // Paper Size / Infinite Whiteboard pill
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (isInfinite) Color(0xFF4F46E5).copy(alpha = 0.16f) else palette.tabBarBg,
+                        modifier = Modifier.clickable(onClick = onShowPageSetup)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                        ) {
+                            Icon(
+                                if (isInfinite) Icons.Rounded.AllInclusive else Icons.Rounded.AspectRatio,
+                                contentDescription = "Tamaño de papel",
+                                tint = if (isInfinite) Color(0xFF4F46E5) else palette.primaryAccent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                if (isInfinite) "Pizarra ∞" else activePage.paperSize.labelEs,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.textPrimary
+                            )
+                        }
+                    }
+
+                    // Zoom Pill (50% - 950%)
+                    Box {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = palette.primaryAccent.copy(alpha = if (state.isPhotoFocused) 0.22f else 0.10f),
+                            modifier = Modifier.clickable { showZoomMenu = true }
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                            ) {
+                                Icon(Icons.Rounded.ZoomIn, contentDescription = null, tint = palette.primaryAccent, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(3.dp))
+                                Text(
+                                    text = if (state.isPhotoFocused) "Foto ${state.zoomPercent}%" else "${state.zoomPercent}%",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp,
+                                    color = palette.primaryAccent
+                                )
+                            }
+                        }
+                        DropdownMenu(expanded = showZoomMenu, onDismissRequest = { showZoomMenu = false }) {
+                            Column(modifier = Modifier.width(260.dp).padding(12.dp)) {
+                                Text(
+                                    if (state.isPhotoFocused) "Zoom sobre la foto (máx 950%)" else "Zoom de escritura (máx 950%)",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp
+                                )
+                                Text("${state.zoomPercent}% / ${ZoomController.MAX_WRITING_ZOOM_PERCENT}% máx", fontSize = 12.sp, color = palette.primaryAccent)
+                                Slider(
+                                    value = state.zoomPercent.toFloat(),
+                                    onValueChange = { pct -> canvasRef?.setZoomPercent(pct.toInt()) },
+                                    valueRange = 50f..ZoomController.MAX_WRITING_ZOOM_PERCENT.toFloat()
+                                )
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    listOf(100, 200, 500, 950).forEach { preset ->
+                                        TextButton(onClick = { canvasRef?.setZoomPercent(preset); showZoomMenu = false }) {
+                                            Text("$preset%", fontWeight = if (preset == 950) FontWeight.Bold else FontWeight.Medium)
+                                        }
+                                    }
+                                }
+                                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                                TextButton(onClick = { canvasRef?.resetZoomFitPage(); showZoomMenu = false }, modifier = Modifier.fillMaxWidth()) {
+                                    Text("Ajustar hoja completa (100%)")
+                                }
                             }
                         }
                     }
-                }
 
-                // Photos & Region Capture
-                Box {
-                    IconButton(onClick = { showMediaMenu = true }) {
-                        Icon(
-                            Icons.Rounded.CameraAlt,
-                            contentDescription = "Foto o Captura",
-                            tint = if (state.isCaptureMode) palette.primaryAccent else palette.textPrimary
-                        )
+                    // Photos & Region Capture
+                    Box {
+                        IconButton(onClick = { showMediaMenu = true }) {
+                            Icon(
+                                Icons.Rounded.CameraAlt,
+                                contentDescription = "Foto o Captura",
+                                tint = if (state.isCaptureMode) palette.primaryAccent else palette.textPrimary
+                            )
+                        }
+                        DropdownMenu(expanded = showMediaMenu, onDismissRequest = { showMediaMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Tomar foto con cámara") },
+                                leadingIcon = { Icon(Icons.Rounded.CameraAlt, contentDescription = null) },
+                                onClick = { showMediaMenu = false; onRequestTakePhoto() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Insertar foto de galería") },
+                                leadingIcon = { Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null) },
+                                onClick = { showMediaMenu = false; onRequestPickPhoto() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Capturar recorte (guardar o pegar)") },
+                                leadingIcon = { Icon(Icons.Rounded.Crop, contentDescription = null) },
+                                onClick = { showMediaMenu = false; onToggleCaptureMode(true) }
+                            )
+                        }
                     }
-                    DropdownMenu(expanded = showMediaMenu, onDismissRequest = { showMediaMenu = false }) {
-                        DropdownMenuItem(
-                            text = { Text("Tomar foto con cámara") },
-                            leadingIcon = { Icon(Icons.Rounded.CameraAlt, contentDescription = null) },
-                            onClick = { showMediaMenu = false; onRequestTakePhoto() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Insertar foto de galería") },
-                            leadingIcon = { Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null) },
-                            onClick = { showMediaMenu = false; onRequestPickPhoto() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Capturar recorte del apunte") },
-                            leadingIcon = { Icon(Icons.Rounded.Crop, contentDescription = null) },
-                            onClick = { showMediaMenu = false; onToggleCaptureMode(true) }
-                        )
+
+                    // Smart Writing Assist button
+                    IconButton(onClick = { showSmartAssist = true }) {
+                        Icon(Icons.Rounded.AutoFixHigh, contentDescription = "Ayuda de trazado", tint = palette.primaryAccent)
                     }
-                }
 
-                // Theme / Visual Style Switcher
-                IconButton(onClick = onOpenStylePicker) {
-                    Icon(Icons.Rounded.Palette, contentDescription = "Estilo visual", tint = palette.textPrimary)
-                }
-
-                // AI Summary Button
-                Button(
-                    onClick = onToggleAiPanel,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (state.isAiPanelOpen) palette.secondaryAccent else palette.primaryAccent.copy(alpha = 0.14f),
-                        contentColor = if (state.isAiPanelOpen) Color.White else palette.primaryAccent
-                    ),
-                    shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier.height(36.dp)
-                ) {
-                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Resumen IA", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                }
-
-                IconButton(onClick = onShowAddPage) {
-                    Icon(Icons.AutoMirrored.Rounded.NoteAdd, contentDescription = "Añadir página", tint = palette.textPrimary)
-                }
-
-                // Export / Drive / Notion Menu
-                Box {
-                    IconButton(onClick = { showExportMenu = true }) {
-                        Icon(Icons.Rounded.CloudUpload, contentDescription = "Exportar y Nube", tint = palette.primaryAccent)
+                    // Visual Style Switcher
+                    IconButton(onClick = onOpenStylePicker) {
+                        Icon(Icons.Rounded.Palette, contentDescription = "Estilo visual", tint = palette.textPrimary)
                     }
-                    DropdownMenu(expanded = showExportMenu, onDismissRequest = { showExportMenu = false }) {
-                        DropdownMenuItem(
-                            text = { Text("Exportar apuntes como PDF") },
-                            leadingIcon = { Icon(Icons.Rounded.PictureAsPdf, contentDescription = null) },
-                            onClick = { showExportMenu = false; onRequestExportPdf() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Compartir PDF") },
-                            leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
-                            onClick = { showExportMenu = false; onRequestSharePdf() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Guardar en Google Drive") },
-                            leadingIcon = { Icon(Icons.Rounded.CloudUpload, contentDescription = null) },
-                            onClick = { showExportMenu = false; onRequestDriveSync() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Enviar a Notion ahora") },
-                            leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null) },
-                            onClick = { showExportMenu = false; onRequestNotionSync() }
-                        )
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    if (activeTab.meta.notionAutoSync) "Auto-Notion: ACTIVADO"
-                                    else "Auto-Notion: Desactivado"
-                                )
-                            },
-                            onClick = { showExportMenu = false; onToggleNotebookNotionAutoSync() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Cuenta Google (IA y Drive)") },
-                            onClick = { showExportMenu = false; onOpenGoogleAccount() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Ajustes avanzados") },
-                            leadingIcon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
-                            onClick = { showExportMenu = false; onOpenSettings() }
-                        )
+
+                    // AI Summary Button
+                    Button(
+                        onClick = onToggleAiPanel,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (state.isAiPanelOpen) palette.secondaryAccent else palette.primaryAccent.copy(alpha = 0.14f),
+                            contentColor = if (state.isAiPanelOpen) Color.White else palette.primaryAccent
+                        ),
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier.height(34.dp)
+                    ) {
+                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("IA", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+
+                    IconButton(onClick = onShowAddPage) {
+                        Icon(Icons.AutoMirrored.Rounded.NoteAdd, contentDescription = "Añadir página", tint = palette.textPrimary)
+                    }
+
+                    // Distraction-free Clean Canvas Mode toggle (matches reference screenshot!)
+                    IconButton(onClick = { cleanCanvasMode = true }) {
+                        Icon(Icons.Rounded.Fullscreen, contentDescription = "Lienzo limpio", tint = palette.textPrimary)
+                    }
+
+                    // Export / Drive / Notion Menu
+                    Box {
+                        IconButton(onClick = { showExportMenu = true }) {
+                            Icon(Icons.Rounded.CloudUpload, contentDescription = "Exportar y Nube", tint = palette.primaryAccent)
+                        }
+                        DropdownMenu(expanded = showExportMenu, onDismissRequest = { showExportMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Exportar apuntes como PDF") },
+                                leadingIcon = { Icon(Icons.Rounded.PictureAsPdf, contentDescription = null) },
+                                onClick = { showExportMenu = false; onRequestExportPdf() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Compartir PDF") },
+                                leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
+                                onClick = { showExportMenu = false; onRequestSharePdf() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Guardar en Google Drive") },
+                                leadingIcon = { Icon(Icons.Rounded.CloudUpload, contentDescription = null) },
+                                onClick = { showExportMenu = false; onRequestDriveSync() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Enviar a Notion ahora") },
+                                leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null) },
+                                onClick = { showExportMenu = false; onRequestNotionSync() }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(if (activeTab.meta.notionAutoSync) "Auto-Notion: ACTIVADO" else "Auto-Notion: Desactivado")
+                                },
+                                onClick = { showExportMenu = false; onToggleNotebookNotionAutoSync() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Cuenta Google (IA y Drive)") },
+                                onClick = { showExportMenu = false; onOpenGoogleAccount() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Ajustes avanzados") },
+                                leadingIcon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
+                                onClick = { showExportMenu = false; onOpenSettings() }
+                            )
+                        }
                     }
                 }
             }
@@ -495,7 +526,7 @@ fun NotebookEditorScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        "Arrastra un rectángulo sobre la zona que quieres capturar o recortar.",
+                        "Arrastra un rectángulo sobre la zona que deseas capturar (podrás guardarla en Galería o insertarla).",
                         color = MaterialTheme.colorScheme.onPrimary,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium
@@ -507,9 +538,12 @@ fun NotebookEditorScreen(
             }
         }
 
-        // 3. Main Canvas + Floating Samsung Notes / GoodNotes Hybrid Writing Island + AI Panel
+        // 3. Main Canvas + Natural Illustrated Floating Dock + Right Ruler Scrubber + AI Panel
         Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+            BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                val maxWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(320f)
+                val maxHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(320f)
+
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
@@ -518,31 +552,30 @@ fun NotebookEditorScreen(
                                 override fun onPageMutated(updatedPage: NotePage, pushUndo: Boolean) {
                                     onPageMutated(updatedPage, pushUndo)
                                 }
-
                                 override fun onZoomPercentChanged(displayPercent: Int, isPhotoFocused: Boolean) {
                                     onZoomChanged(displayPercent, isPhotoFocused)
                                 }
-
                                 override fun onRequestTextBoxAt(pageX: Float, pageY: Float, existing: TextBoxElement?) {
                                     onRequestTextBoxAt(pageX, pageY, existing)
                                 }
-
                                 override fun onPhotoTapped(photo: PhotoElement) {
                                     onPhotoTapped(photo)
                                 }
-
+                                override fun onActivePhotoChanged(photo: PhotoElement?) {
+                                    onActivePhotoChanged(photo)
+                                }
+                                override fun onScrollToAdjacentPage(delta: Int) {
+                                    onScrollToAdjacentPage(delta)
+                                }
                                 override fun onRegionCaptured(worldRect: RectF) {
                                     onRegionCaptured(worldRect)
                                 }
-
                                 override fun onViewportSettled(visibleWorldRect: RectF, currentScale: Float) {
                                     onViewportSettled(visibleWorldRect, currentScale)
                                 }
-
                                 override fun onSelectionChanged(selectedCount: Int) {
                                     onSelectionChanged(selectedCount)
                                 }
-
                                 override fun onSmartActionFeedback(messageEs: String) {
                                     onSmartFeedback(messageEs)
                                 }
@@ -558,6 +591,12 @@ fun NotebookEditorScreen(
                             page = activePage,
                             syncGeneration = state.pageSyncGeneration,
                             resetView = false
+                        )
+                        view.setNeighborPages(
+                            prev = prevPage,
+                            next = nextPage,
+                            pageIndex = activeTab.currentPageIndex,
+                            pageCount = activeTab.pages.size
                         )
                         view.setPdfBitmaps(
                             baseBitmap = state.pdfBaseBitmap,
@@ -585,221 +624,86 @@ fun NotebookEditorScreen(
                     }
                 )
 
-                // Floating Pill Writing Island (Samsung Notes + GoodNotes Studio Dock!)
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = state.isHandwritingEnabled && !state.isCaptureMode,
-                    enter = expandVertically(),
-                    exit = shrinkVertically(),
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = 10.dp, start = 12.dp, end = 12.dp)
-                ) {
+                // Clean-Canvas exit button ("Hecho") when top bar is hidden
+                if (cleanCanvasMode) {
                     Surface(
-                        color = palette.floatingIslandBg.copy(alpha = 0.96f),
-                        shape = RoundedCornerShape(24.dp),
-                        shadowElevation = 8.dp,
-                        border = BorderStroke(1.dp, palette.borderSubtle)
+                        color = Color(0xFF2B2D33).copy(alpha = 0.90f),
+                        shape = RoundedCornerShape(20.dp),
+                        shadowElevation = 6.dp,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 12.dp, end = 24.dp)
+                            .clickable { cleanCanvasMode = false }
                     ) {
                         Row(
-                            modifier = Modifier
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
                         ) {
-                            val drawTools = listOf(
-                                PenTool.FOUNTAIN_PEN to "Pluma",
-                                PenTool.BALLPOINT_PEN to "Boli",
-                                PenTool.CALLIGRAPHY_PEN to "Calig.",
-                                PenTool.BRUSH_PEN to "Pincel",
-                                PenTool.PENCIL to "Lápiz",
-                                PenTool.HIGHLIGHTER to "Resaltar"
-                            )
-                            drawTools.forEach { (tool, shortLabel) ->
-                                val selected = state.activeTool == tool
-                                ToolPill(
-                                    icon = toolIcon(tool),
-                                    label = shortLabel,
-                                    selected = selected,
-                                    accent = palette.primaryAccent,
-                                    colorDot = if (selected) Color(state.activeColorArgb) else null
-                                ) {
-                                    if (selected) showBrushStudio = true else onSelectTool(tool)
-                                }
-                            }
-
-                            // Eraser (re-tap opens Eraser Studio!)
-                            val isEraser = state.activeTool == PenTool.ERASER_STROKE || state.activeTool == PenTool.ERASER_AREA
-                            ToolPill(
-                                icon = Icons.Rounded.AutoFixOff,
-                                label = "Borrar",
-                                selected = isEraser,
-                                accent = palette.primaryAccent,
-                                colorDot = if (isEraser && state.settings.eraseHighlighterOnly) Color(0xFFF59E0B) else null
-                            ) {
-                                if (isEraser) showEraserStudio = true else onSelectTool(PenTool.ERASER_STROKE)
-                            }
-
-                            Box {
-                                ToolPill(Icons.Rounded.Category, "Formas", state.activeTool == PenTool.SHAPES, palette.primaryAccent) {
-                                    showShapeMenu = true
-                                }
-                                DropdownMenu(expanded = showShapeMenu, onDismissRequest = { showShapeMenu = false }) {
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                if (state.settings.shapeFillEnabled) "Relleno suave: ACTIVADO"
-                                                else "Relleno suave: Desactivado",
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = if (state.settings.shapeFillEnabled) palette.primaryAccent else palette.textPrimary
-                                            )
-                                        },
-                                        onClick = { onToggleShapeFill(!state.settings.shapeFillEnabled) }
-                                    )
-                                    HorizontalDivider()
-                                    ShapeKind.entries.forEach { kind ->
-                                        DropdownMenuItem(
-                                            text = { Text(kind.label) },
-                                            onClick = { showShapeMenu = false; onSelectShapeKind(kind) }
-                                        )
-                                    }
-                                }
-                            }
-
-                            ToolPill(Icons.Rounded.SelectAll, "Lazo", state.activeTool == PenTool.LASSO, palette.primaryAccent) {
-                                onSelectTool(PenTool.LASSO)
-                            }
-                            ToolPill(Icons.Rounded.TextFields, "Texto", state.activeTool == PenTool.TEXT_BOX, palette.primaryAccent) {
-                                onSelectTool(PenTool.TEXT_BOX)
-                            }
-                            ToolPill(Icons.Rounded.RadioButtonChecked, "Láser", state.activeTool == PenTool.LASER_POINTER, palette.primaryAccent) {
-                                onSelectTool(PenTool.LASER_POINTER)
-                            }
-
-                            VerticalDivider(modifier = Modifier.height(26.dp).padding(horizontal = 3.dp), color = palette.borderSubtle)
-
-                            // Brush Size + Opacity studio button
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = palette.tabBarBg,
-                                modifier = Modifier.clickable {
-                                    if (isEraser) showEraserStudio = true else showBrushStudio = true
-                                }
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
-                                ) {
-                                    Icon(Icons.Rounded.LineWeight, contentDescription = "Grosor y opacidad", tint = palette.primaryAccent, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    val widthLabel = if (state.activeStrokeWidth < 10f) {
-                                        String.format(java.util.Locale.US, "%.1fpt", state.activeStrokeWidth)
-                                    } else {
-                                        "${state.activeStrokeWidth.roundToInt()}pt"
-                                    }
-                                    Text(
-                                        if (isEraser) "${state.activeEraserWidth.roundToInt()}pt"
-                                        else "$widthLabel · ${(state.activeOpacity * 100).roundToInt()}%",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = palette.textPrimary
-                                    )
-                                }
-                            }
-
-                            // Favorite Brush Presets (Samsung Notes quick-switch!)
-                            presets.take(3).forEach { preset ->
-                                val isDarkPreset = isDarkColorArgb(preset.colorArgb)
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .size(30.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            if (isDarkPreset) palette.textSecondary.copy(alpha = 0.22f)
-                                            else Color(preset.colorArgb).copy(alpha = 0.16f)
-                                        )
-                                        .border(
-                                            1.dp,
-                                            if (isDarkPreset) palette.textSecondary.copy(alpha = 0.55f)
-                                            else Color(preset.colorArgb).copy(alpha = 0.7f),
-                                            CircleShape
-                                        )
-                                        .clickable { onApplyPreset(preset) }
-                                ) {
-                                    Icon(
-                                        toolIcon(preset.tool),
-                                        contentDescription = "Favorito ${preset.tool.label}",
-                                        tint = Color(preset.colorArgb),
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                }
-                            }
-
-                            VerticalDivider(modifier = Modifier.height(26.dp).padding(horizontal = 3.dp), color = palette.borderSubtle)
-
-                            // Color Swatches + '+' Custom Color Creator
-                            allSwatches.take(8).forEach { argb ->
-                                val selected = state.activeColorArgb == argb
-                                val borderColor = when {
-                                    selected -> palette.primaryAccent
-                                    isDarkColorArgb(argb) -> palette.textSecondary.copy(alpha = 0.55f)
-                                    else -> Color.Black.copy(alpha = 0.2f)
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .size(if (selected) 26.dp else 22.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(argb))
-                                        .border(
-                                            width = if (selected) 2.5.dp else 1.dp,
-                                            color = borderColor,
-                                            shape = CircleShape
-                                        )
-                                        .clickable { onSelectColor(argb) }
-                                )
-                            }
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .size(28.dp)
-                                    .clip(CircleShape)
-                                    .background(palette.tabBarBg)
-                                    .border(1.dp, palette.borderSubtle, CircleShape)
-                                    .clickable { showColorCreator = true }
-                            ) {
-                                Icon(Icons.Rounded.Add, contentDescription = "Más colores", tint = palette.primaryAccent, modifier = Modifier.size(16.dp))
-                            }
-
-                            VerticalDivider(modifier = Modifier.height(26.dp).padding(horizontal = 3.dp), color = palette.borderSubtle)
-
-                            // Smart Writing Assistance Button (Stabilizer, Hold-to-Shape, Scribble-to-Erase)
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = palette.primaryAccent.copy(alpha = 0.14f),
-                                modifier = Modifier.clickable { showSmartAssist = true }
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
-                                ) {
-                                    Icon(Icons.Rounded.AutoFixHigh, contentDescription = "Ayuda", tint = palette.primaryAccent, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Ayuda", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.primaryAccent)
-                                }
-                            }
-
-                            if (state.selectedElementCount > 0) {
-                                OutlinedButton(
-                                    onClick = { canvasRef?.deleteSelectedElements() },
-                                    modifier = Modifier.height(30.dp)
-                                ) {
-                                    Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(14.dp))
-                                    Spacer(Modifier.width(3.dp))
-                                    Text("(${state.selectedElementCount})", fontSize = 11.sp)
-                                }
-                            }
+                            Icon(Icons.Rounded.FullscreenExit, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Menú", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
+                    }
+                }
+
+                // Natural Illustrated Draggable Dual-Capsule Toolbar (matching user reference image!)
+                if (state.isHandwritingEnabled && !state.isCaptureMode) {
+                    val offXPx = with(density) { localOffsetXDp.dp.roundToPx() }
+                    val offYPx = with(density) { localOffsetYDp.dp.roundToPx() }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(horizontal = 12.dp)
+                    ) {
+                        NaturalStudioFloatingDock(
+                            visibleTools = visibleTools,
+                            activeTool = state.activeTool,
+                            activeShapeKind = state.activeShapeKind,
+                            activeColorArgb = state.activeColorArgb,
+                            activeStrokeWidth = state.activeStrokeWidth,
+                            activeEraserWidth = state.activeEraserWidth,
+                            eraseHighlighterOnly = state.settings.eraseHighlighterOnly,
+                            customColors = customColors,
+                            activePaletteIndex = state.settings.activePaletteIndex,
+                            compact = state.settings.compactToolbar,
+                            offsetXPx = offXPx,
+                            offsetYPx = offYPx,
+                            onDragDelta = { dx, dy ->
+                                val dxDp = with(density) { dx.toDp().value }
+                                val dyDp = with(density) { dy.toDp().value }
+                                val maxXDp = with(density) { (maxWidthPx * 0.42f).toDp().value }
+                                val maxYDp = with(density) { (maxHeightPx - 110f).coerceAtLeast(80f).toDp().value }
+                                localOffsetXDp = (localOffsetXDp + dxDp).coerceIn(-maxXDp, maxXDp)
+                                localOffsetYDp = (localOffsetYDp + dyDp).coerceIn(0f, maxYDp)
+                            },
+                            onDragEnd = { onUpdateToolbarOffset(localOffsetXDp, localOffsetYDp) },
+                            onDoubleTapReset = {
+                                localOffsetXDp = 0f
+                                localOffsetYDp = 10f
+                                onResetToolbarPosition()
+                            },
+                            onSelectTool = { tool ->
+                                onSelectTool(tool)
+                                if (tool == PenTool.SHAPES) showShapeStudio = true
+                            },
+                            onOpenActiveToolStudio = {
+                                when {
+                                    isEraser -> showEraserStudio = true
+                                    state.activeTool == PenTool.SHAPES -> showShapeStudio = true
+                                    state.activeTool == PenTool.FOUNTAIN_PEN ||
+                                        state.activeTool == PenTool.BALLPOINT_PEN ||
+                                        state.activeTool == PenTool.CALLIGRAPHY_PEN ||
+                                        state.activeTool == PenTool.BRUSH_PEN ||
+                                        state.activeTool == PenTool.PENCIL ||
+                                        state.activeTool == PenTool.HIGHLIGHTER -> showBrushStudio = true
+                                    else -> showToolbarCustomize = true
+                                }
+                            },
+                            onOpenCustomize = { showToolbarCustomize = true },
+                            onSelectColor = onSelectColor,
+                            onOpenColorWheel = { showColorCreator = true },
+                            onSelectPalette = onSelectActivePalette
+                        )
                     }
                 }
 
@@ -810,12 +714,12 @@ fun NotebookEditorScreen(
                         shape = RoundedCornerShape(20.dp),
                         shadowElevation = 4.dp,
                         modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = 68.dp)
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 106.dp)
                             .clickable { canvasRef?.resetZoomFitPage() }
                     ) {
                         Text(
-                            "Enfoque de foto: ${state.zoomPercent}% (máx 950% del tamaño total) · Toca para volver",
+                            "Enfoque de foto: ${state.zoomPercent}% (máx 950%) · Toca para volver",
                             color = MaterialTheme.colorScheme.onPrimary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -824,44 +728,119 @@ fun NotebookEditorScreen(
                     }
                 }
 
-                // Subtle bottom-center Page Navigation pill
-                Surface(
-                    color = palette.floatingIslandBg.copy(alpha = 0.94f),
-                    shape = RoundedCornerShape(24.dp),
-                    shadowElevation = 4.dp,
-                    border = BorderStroke(1.dp, palette.borderSubtle),
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 14.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                // Floating Active Photo Quick Action Bar (move, resize via handles, crop, rotate, zoom 950%)
+                if (activePhoto != null && !state.isCaptureMode) {
+                    Surface(
+                        color = Color(0xFF23252A).copy(alpha = 0.94f),
+                        shape = RoundedCornerShape(20.dp),
+                        shadowElevation = 8.dp,
+                        border = BorderStroke(1.dp, Color(0xFF3A3D45)),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 60.dp)
                     ) {
-                        IconButton(
-                            onClick = onPrevPage,
-                            enabled = activeTab.currentPageIndex > 0,
-                            modifier = Modifier.size(34.dp)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         ) {
-                            Icon(Icons.Rounded.ChevronLeft, contentDescription = "Anterior")
-                        }
-                        Text(
-                            "Página ${activeTab.currentPageIndex + 1} / ${activeTab.pages.size}",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = palette.textPrimary,
-                            modifier = Modifier
-                                .clickable(onClick = onShowThumbnails)
-                                .padding(horizontal = 10.dp)
-                        )
-                        IconButton(
-                            onClick = onNextPage,
-                            enabled = activeTab.currentPageIndex < activeTab.pages.lastIndex,
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            Icon(Icons.Rounded.ChevronRight, contentDescription = "Siguiente")
+                            TextButton(onClick = { canvasRef?.focusOnPhoto(activePhoto) }) {
+                                Icon(Icons.Rounded.ZoomIn, contentDescription = null, tint = Color(0xFF93C5FD), modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("950%", color = Color.White, fontSize = 12.sp)
+                            }
+                            TextButton(onClick = { onRequestCropPhoto(activePhoto) }) {
+                                Icon(Icons.Rounded.Crop, contentDescription = null, tint = Color(0xFFA7F3D0), modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Recortar", color = Color.White, fontSize = 12.sp)
+                            }
+                            IconButton(onClick = { onRotatePhoto90(activePhoto.id) }, modifier = Modifier.size(32.dp)) {
+                                Icon(Icons.AutoMirrored.Rounded.RotateRight, contentDescription = "Girar 90°", tint = Color.White, modifier = Modifier.size(18.dp))
+                            }
+                            IconButton(onClick = { onDeletePhoto(activePhoto.id) }, modifier = Modifier.size(32.dp)) {
+                                Icon(Icons.Rounded.Delete, contentDescription = "Eliminar foto", tint = Color(0xFFFCA5A5), modifier = Modifier.size(18.dp))
+                            }
+                            IconButton(onClick = { canvasRef?.clearActivePhoto() }, modifier = Modifier.size(32.dp)) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Listo", tint = Color(0xFFCBD5E1), modifier = Modifier.size(16.dp))
+                            }
                         }
                     }
+                }
+
+                // Lasso Selection Delete Chip
+                if (state.selectedElementCount > 0) {
+                    OutlinedButton(
+                        onClick = { canvasRef?.deleteSelectedElements() },
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(start = 16.dp, bottom = 14.dp)
+                    ) {
+                        Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Eliminar (${state.selectedElementCount})", fontSize = 12.sp)
+                    }
+                }
+
+                // Bottom-center quick action pill (Eraser, Undo, Redo — matches reference image!)
+                if (state.settings.showBottomMiniPill && !state.isCaptureMode) {
+                    BottomQuickActionPill(
+                        isEraserActive = isEraser,
+                        canUndo = state.canUndo,
+                        canRedo = state.canRedo,
+                        onToggleEraser = {
+                            if (isEraser) onSelectTool(PenTool.FOUNTAIN_PEN) else onSelectTool(PenTool.ERASER_STROKE)
+                        },
+                        onUndo = onUndo,
+                        onRedo = onRedo,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 14.dp)
+                    )
+                }
+
+                // Subtle corner page counter (still tappable for thumbnails; scrolling up/down changes pages!)
+                if (!cleanCanvasMode && !isInfinite) {
+                    Surface(
+                        color = palette.floatingIslandBg.copy(alpha = 0.88f),
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(1.dp, palette.borderSubtle),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 26.dp, bottom = 14.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                        ) {
+                            IconButton(onClick = onPrevPage, enabled = activeTab.currentPageIndex > 0, modifier = Modifier.size(26.dp)) {
+                                Icon(Icons.Rounded.ChevronLeft, contentDescription = "Anterior", modifier = Modifier.size(16.dp))
+                            }
+                            Text(
+                                "${activeTab.currentPageIndex + 1}/${activeTab.pages.size}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.textPrimary,
+                                modifier = Modifier
+                                    .clickable(onClick = onShowThumbnails)
+                                    .padding(horizontal = 4.dp)
+                            )
+                            IconButton(onClick = onNextPage, enabled = activeTab.currentPageIndex < activeTab.pages.lastIndex, modifier = Modifier.size(26.dp)) {
+                                Icon(Icons.Rounded.ChevronRight, contentDescription = "Siguiente", modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+
+                // Delicate right-edge vertical tick-ruler scrubber (matches reference screenshot!)
+                if (!isInfinite && activeTab.pages.size > 1) {
+                    RightEdgePageRulerScrubber(
+                        currentPageIndex = activeTab.currentPageIndex,
+                        totalPages = activeTab.pages.size,
+                        onJumpToPage = onJumpToPage,
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(end = 2.dp)
+                    )
                 }
             }
 
@@ -878,7 +857,7 @@ fun NotebookEditorScreen(
         }
     }
 
-    // Writing Studio Dialogs
+    // Studio Dialogs
     if (showBrushStudio) {
         BrushStudioDialog(
             tool = state.activeTool,
@@ -895,7 +874,9 @@ fun NotebookEditorScreen(
     if (showColorCreator) {
         CustomColorCreatorDialog(
             initialColorArgb = state.activeColorArgb,
+            opacity = state.activeOpacity,
             customColors = customColors,
+            onOpacityChange = onSelectOpacity,
             onSelectAndAddColor = onAddCustomColor,
             onRemoveCustomColor = onRemoveCustomColor,
             onDismiss = { showColorCreator = false }
@@ -917,6 +898,17 @@ fun NotebookEditorScreen(
         )
     }
 
+    if (showShapeStudio) {
+        ShapeStudioDialog(
+            activeShapeKind = state.activeShapeKind,
+            activeColorArgb = state.activeColorArgb,
+            shapeFillEnabled = state.settings.shapeFillEnabled,
+            onToggleShapeFill = onToggleShapeFill,
+            onSelectShape = onSelectShapeKind,
+            onDismiss = { showShapeStudio = false }
+        )
+    }
+
     if (showSmartAssist) {
         SmartWritingAssistDialog(
             stabilizationLevel = state.settings.stabilizationLevel,
@@ -934,52 +926,28 @@ fun NotebookEditorScreen(
             onDismiss = { showSmartAssist = false }
         )
     }
-}
 
-private fun isDarkColorArgb(argb: Long): Boolean {
-    val r = ((argb shr 16) and 0xFF) / 255.0
-    val g = ((argb shr 8) and 0xFF) / 255.0
-    val b = (argb and 0xFF) / 255.0
-    return (0.299 * r + 0.587 * g + 0.114 * b) < 0.22
-}
-
-@Composable
-private fun ToolPill(
-    icon: ImageVector,
-    label: String,
-    selected: Boolean,
-    accent: Color,
-    colorDot: Color? = null,
-    onClick: () -> Unit
-) {
-    val palette = LocalInkPalette.current
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = if (selected) accent.copy(alpha = 0.16f) else Color.Transparent,
-        border = if (selected) BorderStroke(1.5.dp, accent) else null,
-        modifier = Modifier.clickable(onClick = onClick)
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
-        ) {
-            Icon(
-                icon,
-                contentDescription = label,
-                tint = if (selected) accent else palette.textSecondary,
-                modifier = Modifier.size(17.dp)
-            )
-            if (colorDot != null) {
-                Spacer(Modifier.width(3.dp))
-                Box(Modifier.size(7.dp).clip(CircleShape).background(colorDot))
-            }
-            Spacer(Modifier.width(3.dp))
-            Text(
-                label,
-                fontSize = 11.sp,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                color = if (selected) accent else palette.textSecondary
-            )
-        }
+    if (showToolbarCustomize) {
+        ToolbarCustomizeDialog(
+            allToolsOrdered = allToolsOrdered,
+            hiddenChecker = { state.settings.isToolHidden(it) },
+            compactToolbar = state.settings.compactToolbar,
+            showBottomMiniPill = state.settings.showBottomMiniPill,
+            onMoveTool = onMoveToolInToolbar,
+            onToggleToolVisible = onToggleToolVisibility,
+            onToggleCompact = { c -> onUpdateToolbarAppearance(c, state.settings.showBottomMiniPill) },
+            onToggleBottomMiniPill = { p -> onUpdateToolbarAppearance(state.settings.compactToolbar, p) },
+            onResetPosition = {
+                localOffsetXDp = 0f
+                localOffsetYDp = 10f
+                onResetToolbarPosition()
+            },
+            onMoveToBottom = {
+                localOffsetXDp = 0f
+                localOffsetYDp = 420f
+                onUpdateToolbarOffset(0f, 420f)
+            },
+            onDismiss = { showToolbarCustomize = false }
+        )
     }
 }

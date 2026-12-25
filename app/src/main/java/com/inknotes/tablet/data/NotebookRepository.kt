@@ -8,6 +8,7 @@ import com.inknotes.tablet.model.NotePage
 import com.inknotes.tablet.model.NotebookBundleManifest
 import com.inknotes.tablet.model.NotebookMeta
 import com.inknotes.tablet.model.PageOrientation
+import com.inknotes.tablet.model.PaperSize
 import com.inknotes.tablet.model.PaperTemplate
 import com.inknotes.tablet.model.PaperTone
 import com.inknotes.tablet.model.PenTool
@@ -273,20 +274,24 @@ class NotebookRepository(
         template: PaperTemplate,
         tone: PaperTone,
         orientation: PageOrientation,
+        paperSize: PaperSize = PaperSize.A4,
         initialPages: List<NotePage>? = null,
         hasSourcePdf: Boolean = false,
         sourcePdfName: String? = null,
         fixedId: String? = null
     ): NotebookMeta = withContext(Dispatchers.IO) {
         val nbId = fixedId ?: newId()
+        val (pageW, pageH) = paperSize.dimensionsFor(orientation)
         val pages = initialPages ?: listOf(
             NotePage(
                 id = newId(),
                 pageNumber = 1,
                 template = template,
                 tone = tone,
-                width = orientation.widthUnits,
-                height = orientation.heightUnits
+                paperSize = paperSize,
+                isInfiniteBoard = paperSize.isInfinite,
+                width = pageW,
+                height = pageH
             )
         )
         val normalizedPages = pages.mapIndexed { idx, p -> p.copy(pageNumber = idx + 1) }
@@ -297,6 +302,7 @@ class NotebookRepository(
             coverStyle = coverStyle,
             defaultTemplate = template,
             defaultTone = tone,
+            defaultPaperSize = paperSize,
             orientation = orientation,
             pageCount = normalizedPages.size,
             hasSourcePdf = hasSourcePdf,

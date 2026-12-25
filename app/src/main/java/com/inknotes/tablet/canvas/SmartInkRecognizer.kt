@@ -109,7 +109,7 @@ object SmartInkRecognizer {
     }
 
     // -------------------------------------------------------------------------
-    // 2. Hold-to-Shape Recognition (Line, Arrow, Circle/Oval, Triangle, Rect)
+    // 2. Hold-to-Shape Recognition (Basic + Arrows + Electronics + Diagrams)
     // -------------------------------------------------------------------------
 
     fun recognizeHeldShape(
@@ -137,10 +137,19 @@ object SmartInkRecognizer {
         val isClosed = endGap <= max(28f, min(totalLen * 0.27f, diag * 0.42f))
 
         if (!isClosed) {
-            // Check open Arrow first: straight shaft (~72-86%) + sharp reversal hook at tail
-            tryRecognizeArrow(points, colorArgb, strokeWidth, opacity)?.let { return it }
+            // 1. Open double-headed or single-headed arrows
+            tryRecognizeDoubleOrSingleArrow(points, colorArgb, strokeWidth, opacity)?.let { return it }
 
-            // Check open straight Line (snap angle to 0/45/90 degrees if within 6°)
+            // 2. Electronic Resistor zig-zag (—/\/\/\—)
+            tryRecognizeResistor(points, colorArgb, strokeWidth, opacity)?.let { return it }
+
+            // 3. Inductor arches (—∩∩∩∩—) or Sine Wave (~)
+            tryRecognizeInductorOrSine(points, colorArgb, strokeWidth, opacity)?.let { return it }
+
+            // 4. 2D Coordinate Axes (L-shaped perpendicular legs)
+            tryRecognizeAxes2D(points, minX, minY, maxX, maxY, diag, colorArgb, strokeWidth, opacity)?.let { return it }
+
+            // 5. Open straight Line (snap angle to 0/45/90 degrees if within 6.5°)
             val chordLen = endGap.coerceAtLeast(1f)
             var maxDev = 0f
             for (pt in points) {
@@ -164,32 +173,24 @@ object SmartInkRecognizer {
             return null
         }
 
-        // Closed loop: evaluate polygon simplification first so sharp corners aren't misread as ovals
-        val simplified = simplifyClosedPolygon(points, epsilon = max(14f, diag * 0.095f))
-
-        // Check Triangle (exact 3 dominant corners!)
-        if (simplified.size == 3) {
-            return ShapeElement(
-                kind = ShapeKind.TRIANGLE,
-                startX = simplified[0].x,
-                startY = simplified[0].y,
-                midX = simplified[1].x,
-                midY = simplified[1].y,
-                endX = simplified[2].x,
-                endY = simplified[2].y,
-                colorArgb = colorArgb,
-                strokeWidth = strokeWidth,
-                opacity = opacity,
-                filled = shapeFillEnabled,
-                fillAlpha = 0.11f
-            )
-        }
-
-        // Evaluate Ellipse / Circle radial goodness-of-fit
         val cx = (minX + maxX) * 0.5f
         val cy = (minY + maxY) * 0.5f
         val rx = w * 0.5f
         val ry = h * 0.5f
+
+        // 1. Closed Star (alternating sharp outer peaks & inner valleys)
+        tryRecognizeStar(points, minX, minY, maxX, maxY, cx, cy, colorArgb, strokeWidth, opacity, shapeFillEnabled)
+            ?.let { return it }
+
+        // Evaluate polygon corners (slightly finer epsilon so pentagons/hexagons/block arrows survive)
+        val simplified = simplifyClosedPolygon(points, epsilon = max(12f, diag * 0.068f))
+
+        // 2. Filled Block Arrow (6..8 corner closed arrow polygon)
+        if (simplified.size in 6..8) {
+            tryRecognizeBlockArrow(simplified, colorArgb, strokeWidth, opacity, shapeFillEnabled)?.let { return it }
+        }
+
+        // Evaluate Ellipse / Circle radial goodness-of-fit
         var radialErrSum = 0f
         for (pt in points) {
             val nx = (pt.x - cx) / rx
@@ -199,7 +200,7 @@ object SmartInkRecognizer {
         }
         val meanRadialErr = radialErrSum / points.size
 
-        // Evaluate bounding Rectangle fill/edge conformity
+        // Evaluate bounding Rectangle edge conformity
         var rectEdgeErrSum = 0f
         for (pt in points) {
             val dEdge = min(
@@ -210,8 +211,80 @@ object SmartInkRecognizer {
         }
         val meanRectErrNorm = (rectEdgeErrSum / points.size) / min(w, h).coerceAtLeast(1f)
 
-        if (simplified.size == 4 && meanRectErrNorm < 0.16f && meanRectErrNorm < meanRadialErr * 0.95f) {
-            return buildSnappedRect(minX, minY, maxX, maxY, colorArgb, strokeWidth, opacity, shapeFillEnabled)
+        // 3. Triangle / Right Triangle
+        if (simplified.size == 3) {
+            return buildSnappedTriangle(simplified, minX, minY, maxX, maxY, colorArgb, strokeWidth, opacity, shapeFillEnabled)
+        }
+
+        // 4. Pentagon / Hexagon (regular polygons)
+        if (simplified.size == 6 && isRoughlyConvex(simplified) && meanRadialErr >= 0.048f) {
+            return ShapeElement(
+                kind = ShapeKind.HEXAGON,
+                startX = minX,
+                startY = minY,
+                endX = maxX,
+                endY = maxY,
+                colorArgb = colorArgb,
+                strokeWidth = strokeWidth,
+                opacity = opacity,
+                filled = shapeFillEnabled,
+                fillAlpha = ShapeKind.HEXAGON.preferredFillAlpha
+            )
+        }
+        if (simplified.size == 5 && isRoughlyConvex(simplified) && meanRadialErr >= 0.055f) {
+            return ShapeElement(
+                kind = ShapeKind.PENTAGON,
+                startX = minX,
+                startY = minY,
+                endX = maxX,
+                endY = maxY,
+                colorArgb = colorArgb,
+                strokeWidth = strokeWidth,
+                opacity = opacity,
+                filled = shapeFillEnabled,
+                fillAlpha = ShapeKind.PENTAGON.preferredFillAlpha
+            )
+        }
+
+        // 5. Quad classification: Diamond, Parallelogram, or Rectangle/Square
+        if (simplified.size == 4) {
+            val midpoints = listOf(cx to minY, maxX to cy, cx to maxY, minX to cy)
+            val isDiamond = midpoints.all { (mx, my) ->
+                simplified.any { dist(it.x, it.y, mx, my) <= diag * 0.24f }
+            }
+            if (isDiamond) {
+                return ShapeElement(
+                    kind = ShapeKind.DIAMOND,
+                    startX = minX,
+                    startY = minY,
+                    endX = maxX,
+                    endY = maxY,
+                    colorArgb = colorArgb,
+                    strokeWidth = strokeWidth,
+                    opacity = opacity,
+                    filled = shapeFillEnabled,
+                    fillAlpha = ShapeKind.DIAMOND.preferredFillAlpha
+                )
+            }
+
+            if (isParallelogram(simplified)) {
+                return ShapeElement(
+                    kind = ShapeKind.PARALLELOGRAM,
+                    startX = minX,
+                    startY = minY,
+                    endX = maxX,
+                    endY = maxY,
+                    colorArgb = colorArgb,
+                    strokeWidth = strokeWidth,
+                    opacity = opacity,
+                    filled = shapeFillEnabled,
+                    fillAlpha = ShapeKind.PARALLELOGRAM.preferredFillAlpha
+                )
+            }
+
+            if (meanRectErrNorm < 0.16f && meanRectErrNorm < meanRadialErr * 0.95f) {
+                return buildSnappedRect(minX, minY, maxX, maxY, colorArgb, strokeWidth, opacity, shapeFillEnabled)
+            }
         }
 
         if (meanRadialErr < 0.16f) {
@@ -220,23 +293,419 @@ object SmartInkRecognizer {
 
         return when {
             simplified.size == 4 -> buildSnappedRect(minX, minY, maxX, maxY, colorArgb, strokeWidth, opacity, shapeFillEnabled)
-            simplified.size == 3 -> ShapeElement(
-                kind = ShapeKind.TRIANGLE,
-                startX = simplified[0].x,
-                startY = simplified[0].y,
-                midX = simplified[1].x,
-                midY = simplified[1].y,
-                endX = simplified[2].x,
-                endY = simplified[2].y,
-                colorArgb = colorArgb,
-                strokeWidth = strokeWidth,
-                opacity = opacity,
-                filled = shapeFillEnabled,
-                fillAlpha = 0.11f
-            )
+            simplified.size == 3 -> buildSnappedTriangle(simplified, minX, minY, maxX, maxY, colorArgb, strokeWidth, opacity, shapeFillEnabled)
             meanRectErrNorm < 0.18f -> buildSnappedRect(minX, minY, maxX, maxY, colorArgb, strokeWidth, opacity, shapeFillEnabled)
             else -> buildSnappedOval(minX, minY, maxX, maxY, colorArgb, strokeWidth, opacity, shapeFillEnabled)
         }
+    }
+
+    private fun buildSnappedTriangle(
+        v: List<StrokePoint>,
+        minX: Float, minY: Float, maxX: Float, maxY: Float,
+        colorArgb: Long, strokeWidth: Float, opacity: Float, shapeFillEnabled: Boolean
+    ): ShapeElement {
+        for (i in 0..2) {
+            val prev = v[(i + 2) % 3]
+            val curr = v[i]
+            val next = v[(i + 1) % 3]
+            val interiorDeg = 180.0 - turnAngleDeg(prev.x, prev.y, curr.x, curr.y, next.x, next.y)
+            if (interiorDeg in 78.0..102.0) {
+                val a1 = abs(Math.toDegrees(atan2((prev.y - curr.y).toDouble(), (prev.x - curr.x).toDouble())))
+                val a2 = abs(Math.toDegrees(atan2((next.y - curr.y).toDouble(), (next.x - curr.x).toDouble())))
+                val leg1Aligned = a1 <= 16.0 || a1 >= 164.0 || abs(a1 - 90.0) <= 16.0
+                val leg2Aligned = a2 <= 16.0 || a2 >= 164.0 || abs(a2 - 90.0) <= 16.0
+                if (leg1Aligned && leg2Aligned) {
+                    return ShapeElement(
+                        kind = ShapeKind.RIGHT_TRIANGLE,
+                        startX = minX,
+                        startY = minY,
+                        endX = maxX,
+                        endY = maxY,
+                        colorArgb = colorArgb,
+                        strokeWidth = strokeWidth,
+                        opacity = opacity,
+                        filled = shapeFillEnabled,
+                        fillAlpha = ShapeKind.RIGHT_TRIANGLE.preferredFillAlpha
+                    )
+                }
+            }
+        }
+        return ShapeElement(
+            kind = ShapeKind.TRIANGLE,
+            startX = v[0].x,
+            startY = v[0].y,
+            midX = v[1].x,
+            midY = v[1].y,
+            endX = v[2].x,
+            endY = v[2].y,
+            colorArgb = colorArgb,
+            strokeWidth = strokeWidth,
+            opacity = opacity,
+            filled = shapeFillEnabled,
+            fillAlpha = 0.11f
+        )
+    }
+
+    private fun isRoughlyConvex(poly: List<StrokePoint>): Boolean {
+        if (poly.size < 3) return false
+        var pos = 0
+        var neg = 0
+        for (i in poly.indices) {
+            val a = poly[i]
+            val b = poly[(i + 1) % poly.size]
+            val c = poly[(i + 2) % poly.size]
+            val cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x)
+            if (cross > 1f) pos++ else if (cross < -1f) neg++
+        }
+        return pos == 0 || neg == 0
+    }
+
+    private fun isParallelogram(quad: List<StrokePoint>): Boolean {
+        if (quad.size != 4) return false
+        fun edgeAngleMod180(a: StrokePoint, b: StrokePoint): Double {
+            var deg = Math.toDegrees(atan2((b.y - a.y).toDouble(), (b.x - a.x).toDouble())) % 180.0
+            if (deg < 0) deg += 180.0
+            return deg
+        }
+        fun angDiff(a: Double, b: Double): Double {
+            val d = abs(a - b)
+            return min(d, 180.0 - d)
+        }
+        val a0 = edgeAngleMod180(quad[0], quad[1])
+        val a1 = edgeAngleMod180(quad[1], quad[2])
+        val a2 = edgeAngleMod180(quad[2], quad[3])
+        val a3 = edgeAngleMod180(quad[3], quad[0])
+        if (angDiff(a0, a2) > 16.0 || angDiff(a1, a3) > 16.0) return false
+        val tilted0 = a0 in 15.0..72.0 || a0 in 108.0..165.0
+        val tilted1 = a1 in 15.0..72.0 || a1 in 108.0..165.0
+        return tilted0 || tilted1
+    }
+
+    private fun tryRecognizeStar(
+        points: List<StrokePoint>,
+        minX: Float, minY: Float, maxX: Float, maxY: Float,
+        cx: Float, cy: Float,
+        colorArgb: Long, strokeWidth: Float, opacity: Float, shapeFillEnabled: Boolean
+    ): ShapeElement? {
+        if (points.size < 16) return null
+        val radii = FloatArray(points.size) { i -> dist(points[i].x, points[i].y, cx, cy) }
+        val smooth = FloatArray(points.size) { i ->
+            val p = radii[(i - 1 + radii.size) % radii.size]
+            val c = radii[i]
+            val n = radii[(i + 1) % radii.size]
+            (p + c * 2f + n) * 0.25f
+        }
+        var rMin = smooth[0]
+        var rMax = smooth[0]
+        var minIdx = 0
+        for (i in smooth.indices) {
+            if (smooth[i] < rMin) { rMin = smooth[i]; minIdx = i }
+            if (smooth[i] > rMax) rMax = smooth[i]
+        }
+        val span = rMax - rMin
+        if (span < 12f || rMax < 25f) return null
+        val hyst = span * 0.38f
+
+        val peaks = mutableListOf<Float>()
+        val valleys = mutableListOf<Float>()
+        var seekingPeak = true
+        var ext = smooth[minIdx]
+        val n = smooth.size
+        for (step in 1..n) {
+            val v = smooth[(minIdx + step) % n]
+            if (seekingPeak) {
+                if (v > ext) ext = v
+                else if (ext - v >= hyst) {
+                    peaks.add(ext)
+                    seekingPeak = false
+                    ext = v
+                }
+            } else {
+                if (v < ext) ext = v
+                else if (v - ext >= hyst) {
+                    valleys.add(ext)
+                    seekingPeak = true
+                    ext = v
+                }
+            }
+        }
+        if (peaks.size !in 4..6 || valleys.size !in 3..6) return null
+        val meanOuter = peaks.average().toFloat()
+        val meanInner = (listOf(rMin) + valleys).average().toFloat().coerceAtLeast(1f)
+        if (meanOuter / meanInner < 1.38f) return null
+
+        return ShapeElement(
+            kind = ShapeKind.STAR,
+            startX = minX,
+            startY = minY,
+            endX = maxX,
+            endY = maxY,
+            colorArgb = colorArgb,
+            strokeWidth = strokeWidth,
+            opacity = opacity,
+            filled = shapeFillEnabled,
+            fillAlpha = ShapeKind.STAR.preferredFillAlpha
+        )
+    }
+
+    private fun tryRecognizeBlockArrow(
+        poly: List<StrokePoint>,
+        colorArgb: Long, strokeWidth: Float, opacity: Float, shapeFillEnabled: Boolean
+    ): ShapeElement? {
+        if (poly.size !in 6..8) return null
+        // Find sharpest convex-like tip vertex (interior angle 35..105°)
+        var tipIdx = -1
+        var bestTipScore = Double.MAX_VALUE
+        val cx = poly.map { it.x }.average().toFloat()
+        val cy = poly.map { it.y }.average().toFloat()
+        for (i in poly.indices) {
+            val prev = poly[(i - 1 + poly.size) % poly.size]
+            val curr = poly[i]
+            val next = poly[(i + 1) % poly.size]
+            val interior = 180.0 - turnAngleDeg(prev.x, prev.y, curr.x, curr.y, next.x, next.y)
+            val dCenter = dist(curr.x, curr.y, cx, cy)
+            if (interior in 35.0..105.0) {
+                val score = interior - dCenter * 0.1
+                if (score < bestTipScore) {
+                    bestTipScore = score
+                    tipIdx = i
+                }
+            }
+        }
+        if (tipIdx < 0) return null
+        val tip = poly[tipIdx]
+
+        // Opposite tail vertices are the 2 farthest from tip
+        val sortedByDist = poly.filterIndexed { i, _ -> i != tipIdx }
+            .sortedByDescending { dist(it.x, it.y, tip.x, tip.y) }
+        val t0 = sortedByDist[0]
+        val t1 = sortedByDist[1]
+        val tailX = (t0.x + t1.x) * 0.5f
+        val tailY = (t0.y + t1.y) * 0.5f
+        val len = dist(tailX, tailY, tip.x, tip.y)
+        if (len < 40f) return null
+
+        val ux = (tip.x - tailX) / len
+        val uy = (tip.y - tailY) / len
+        val nx = -uy
+        val ny = ux
+
+        var headSpread = 0f
+        var tailSpread = 0f
+        for (v in poly) {
+            val rx = v.x - tailX
+            val ry = v.y - tailY
+            val projU = (rx * ux + ry * uy) / len
+            val perp = abs(rx * nx + ry * ny)
+            if (projU in 0.42f..0.90f) headSpread = max(headSpread, perp)
+            else if (projU in -0.10f..0.40f) tailSpread = max(tailSpread, perp)
+        }
+        if (tailSpread < 4f || headSpread / tailSpread < 1.35f) return null
+
+        return ShapeElement(
+            kind = ShapeKind.BLOCK_ARROW,
+            startX = tailX,
+            startY = tailY,
+            endX = tip.x,
+            endY = tip.y,
+            colorArgb = colorArgb,
+            strokeWidth = strokeWidth,
+            opacity = opacity,
+            filled = shapeFillEnabled,
+            fillAlpha = ShapeKind.BLOCK_ARROW.preferredFillAlpha
+        )
+    }
+
+    private fun tryRecognizeResistor(
+        points: List<StrokePoint>,
+        colorArgb: Long, strokeWidth: Float, opacity: Float
+    ): ShapeElement? {
+        if (points.size < 10) return null
+        val s = points.first()
+        val e = points.last()
+        val chord = dist(s.x, s.y, e.x, e.y)
+        if (chord < 55f) return null
+        val ux = (e.x - s.x) / chord
+        val uy = (e.y - s.y) / chord
+        val nx = -uy
+        val ny = ux
+
+        var posDu = 0f
+        var negDu = 0f
+        var maxPosPerp = 0f
+        var maxNegPerp = 0f
+        val perps = FloatArray(points.size)
+        for (i in points.indices) {
+            val dx = points[i].x - s.x
+            val dy = points[i].y - s.y
+            val p = dx * nx + dy * ny
+            perps[i] = p
+            if (p > maxPosPerp) maxPosPerp = p
+            if (-p > maxNegPerp) maxNegPerp = -p
+            if (i > 0) {
+                val du = (points[i].x - points[i - 1].x) * ux + (points[i].y - points[i - 1].y) * uy
+                if (du > 0f) posDu += du else negDu -= du
+            }
+        }
+        val uBacktrack = if (posDu + negDu > 1f) min(posDu, negDu) / (posDu + negDu) else 0f
+        if (uBacktrack > 0.28f) return null
+
+        val maxPerp = max(maxPosPerp, maxNegPerp)
+        if (maxPerp !in (chord * 0.06f)..(chord * 0.42f)) return null
+        if (maxPosPerp < maxPerp * 0.35f || maxNegPerp < maxPerp * 0.35f) return null
+
+        val peaks = countExtrema(perps, maxPerp * 0.70f)
+        if (peaks !in 4..11) return null
+
+        val (sx, sy, ex, ey) = snapLineAngles(s.x, s.y, e.x, e.y)
+        return ShapeElement(
+            kind = ShapeKind.RESISTOR,
+            startX = sx,
+            startY = sy,
+            endX = ex,
+            endY = ey,
+            colorArgb = colorArgb,
+            strokeWidth = strokeWidth,
+            opacity = opacity,
+            filled = false,
+            fillAlpha = 0f
+        )
+    }
+
+    private fun tryRecognizeInductorOrSine(
+        points: List<StrokePoint>,
+        colorArgb: Long, strokeWidth: Float, opacity: Float
+    ): ShapeElement? {
+        if (points.size < 10) return null
+        val s = points.first()
+        val e = points.last()
+        val chord = dist(s.x, s.y, e.x, e.y)
+        if (chord < 55f) return null
+        val ux = (e.x - s.x) / chord
+        val uy = (e.y - s.y) / chord
+        val nx = -uy
+        val ny = ux
+
+        var posDu = 0f
+        var negDu = 0f
+        var maxPosPerp = 0f
+        var maxNegPerp = 0f
+        val perps = FloatArray(points.size)
+        for (i in points.indices) {
+            val dx = points[i].x - s.x
+            val dy = points[i].y - s.y
+            val p = dx * nx + dy * ny
+            perps[i] = p
+            if (p > maxPosPerp) maxPosPerp = p
+            if (-p > maxNegPerp) maxNegPerp = -p
+            if (i > 0) {
+                val du = (points[i].x - points[i - 1].x) * ux + (points[i].y - points[i - 1].y) * uy
+                if (du > 0f) posDu += du else negDu -= du
+            }
+        }
+        val maxPerp = max(maxPosPerp, maxNegPerp)
+        if (maxPerp < chord * 0.08f) return null
+        val uBacktrack = if (posDu + negDu > 1f) min(posDu, negDu) / (posDu + negDu) else 0f
+
+        val peaks = countExtrema(perps, maxPerp * 0.55f)
+        val oneSided = (maxPosPerp > 2.2f * maxNegPerp) || (maxNegPerp > 2.2f * maxPosPerp)
+        val (sx, sy, ex, ey) = snapLineAngles(s.x, s.y, e.x, e.y)
+
+        if (oneSided && peaks in 3..6) {
+            return ShapeElement(
+                kind = ShapeKind.INDUCTOR,
+                startX = sx,
+                startY = sy,
+                endX = ex,
+                endY = ey,
+                colorArgb = colorArgb,
+                strokeWidth = strokeWidth,
+                opacity = opacity,
+                filled = false,
+                fillAlpha = 0f
+            )
+        }
+        if (!oneSided && uBacktrack < 0.15f && peaks == 2) {
+            val ratio = min(maxPosPerp, maxNegPerp) / maxPerp.coerceAtLeast(1f)
+            if (ratio >= 0.45f) {
+                return ShapeElement(
+                    kind = ShapeKind.SINE_WAVE,
+                    startX = sx,
+                    startY = sy,
+                    endX = ex,
+                    endY = ey,
+                    colorArgb = colorArgb,
+                    strokeWidth = strokeWidth,
+                    opacity = opacity,
+                    filled = false,
+                    fillAlpha = 0f
+                )
+            }
+        }
+        return null
+    }
+
+    private fun countExtrema(values: FloatArray, minSwing: Float): Int {
+        if (values.size < 3 || minSwing <= 0f) return 0
+        var dir = 0
+        var mn = values[0]
+        var mx = values[0]
+        var ext = values[0]
+        var count = 0
+        for (i in 1 until values.size) {
+            val v = values[i]
+            if (dir == 0) {
+                if (v < mn) mn = v
+                if (v > mx) mx = v
+                if (v - mn >= minSwing) { dir = 1; ext = v }
+                else if (mx - v >= minSwing) { dir = -1; ext = v }
+            } else if (dir > 0) {
+                if (v > ext) ext = v
+                else if (ext - v >= minSwing) { count++; dir = -1; ext = v }
+            } else {
+                if (v < ext) ext = v
+                else if (v - ext >= minSwing) { count++; dir = 1; ext = v }
+            }
+        }
+        return count + if (dir != 0) 1 else 0
+    }
+
+    private fun tryRecognizeAxes2D(
+        points: List<StrokePoint>,
+        minX: Float, minY: Float, maxX: Float, maxY: Float,
+        diag: Float,
+        colorArgb: Long, strokeWidth: Float, opacity: Float
+    ): ShapeElement? {
+        val simp = rdpSimplify(points, epsilon = max(14f, diag * 0.12f))
+        if (simp.size != 3) return null
+        val p0 = simp[0]
+        val p1 = simp[1]
+        val p2 = simp[2]
+        val l1 = dist(p0.x, p0.y, p1.x, p1.y)
+        val l2 = dist(p1.x, p1.y, p2.x, p2.y)
+        if (l1 < 40f || l2 < 40f) return null
+        val interior = 180.0 - turnAngleDeg(p0.x, p0.y, p1.x, p1.y, p2.x, p2.y)
+        if (interior !in 72.0..108.0) return null
+        val a1 = abs(Math.toDegrees(atan2((p1.y - p0.y).toDouble(), (p1.x - p0.x).toDouble())))
+        val a2 = abs(Math.toDegrees(atan2((p2.y - p1.y).toDouble(), (p2.x - p1.x).toDouble())))
+        val isHoriz1 = a1 <= 18.0 || a1 >= 162.0
+        val isVert1 = abs(a1 - 90.0) <= 18.0
+        val isHoriz2 = a2 <= 18.0 || a2 >= 162.0
+        val isVert2 = abs(a2 - 90.0) <= 18.0
+        if (!((isVert1 && isHoriz2) || (isHoriz1 && isVert2))) return null
+
+        return ShapeElement(
+            kind = ShapeKind.AXES_2D,
+            startX = minX,
+            startY = minY,
+            endX = maxX,
+            endY = maxY,
+            colorArgb = colorArgb,
+            strokeWidth = strokeWidth,
+            opacity = opacity,
+            filled = false,
+            fillAlpha = 0f
+        )
     }
 
     private fun buildSnappedRect(
@@ -315,15 +784,18 @@ object SmartInkRecognizer {
         )
     }
 
-    private fun tryRecognizeArrow(
+    private fun tryRecognizeDoubleOrSingleArrow(
         points: List<StrokePoint>,
         colorArgb: Long,
         strokeWidth: Float,
         opacity: Float
     ): ShapeElement? {
         if (points.size < 8) return null
-        val splitMin = (points.size * 0.62f).toInt().coerceAtLeast(3)
-        val splitMax = (points.size * 0.88f).toInt().coerceAtMost(points.lastIndex - 2)
+        val n = points.size
+
+        // Check tail hook (shaft -> sharp reversal hook at end)
+        val splitMin = (n * 0.62f).toInt().coerceAtLeast(3)
+        val splitMax = (n * 0.88f).toInt().coerceAtMost(n - 3)
         if (splitMin >= splitMax) return null
 
         val s = points.first()
@@ -339,23 +811,48 @@ object SmartInkRecognizer {
         if (bestTipIdx < 3 || bestDist < 45f) return null
         val tip = points[bestTipIdx]
         val end = points.last()
-        val hookLen = dist(tip.x, tip.y, end.x, end.y)
-        if (hookLen !in (bestDist * 0.12f)..(bestDist * 0.45f)) return null
+        val tailHookLen = dist(tip.x, tip.y, end.x, end.y)
+        if (tailHookLen !in (bestDist * 0.12f)..(bestDist * 0.45f)) return null
+        if (turnAngleDeg(s.x, s.y, tip.x, tip.y, end.x, end.y) < 110.0) return null
 
-        // Shaft must be straight
-        var maxShaftDev = 0f
-        for (i in 0..bestTipIdx) {
-            maxShaftDev = max(maxShaftDev, pointToLineDistance(points[i].x, points[i].y, s.x, s.y, tip.x, tip.y))
+        // Check optional start hook (first 12..38% reverses back to start tip)
+        var startTipIdx = 0
+        var hasStartHook = false
+        val startMin = (n * 0.10f).toInt().coerceAtLeast(2)
+        val startMax = (n * 0.36f).toInt().coerceAtMost(bestTipIdx - 3)
+        if (startMin < startMax) {
+            var farIdx = -1
+            var farDist = -1f
+            for (i in startMin..startMax) {
+                val d = dist(tip.x, tip.y, points[i].x, points[i].y)
+                if (d > farDist) {
+                    farDist = d
+                    farIdx = i
+                }
+            }
+            if (farIdx in startMin..startMax) {
+                val stHookLen = dist(points[farIdx].x, points[farIdx].y, s.x, s.y)
+                if (stHookLen in (farDist * 0.12f)..(farDist * 0.45f) &&
+                    turnAngleDeg(s.x, s.y, points[farIdx].x, points[farIdx].y, tip.x, tip.y) >= 110.0
+                ) {
+                    startTipIdx = farIdx
+                    hasStartHook = true
+                }
+            }
         }
-        if (maxShaftDev > max(14f, bestDist * 0.09f)) return null
 
-        // Hook angle relative to shaft reverse must be acute (< 70°)
-        val angle = turnAngleDeg(s.x, s.y, tip.x, tip.y, end.x, end.y)
-        if (angle < 110.0) return null
+        val shaftStart = points[startTipIdx]
+        val shaftLen = dist(shaftStart.x, shaftStart.y, tip.x, tip.y)
+        if (shaftLen < 40f) return null
+        var maxShaftDev = 0f
+        for (i in startTipIdx..bestTipIdx) {
+            maxShaftDev = max(maxShaftDev, pointToLineDistance(points[i].x, points[i].y, shaftStart.x, shaftStart.y, tip.x, tip.y))
+        }
+        if (maxShaftDev > max(14f, shaftLen * 0.09f)) return null
 
-        val (sx, sy, ex, ey) = snapLineAngles(s.x, s.y, tip.x, tip.y)
+        val (sx, sy, ex, ey) = snapLineAngles(shaftStart.x, shaftStart.y, tip.x, tip.y)
         return ShapeElement(
-            kind = ShapeKind.ARROW,
+            kind = if (hasStartHook) ShapeKind.DOUBLE_ARROW else ShapeKind.ARROW,
             startX = sx,
             startY = sy,
             endX = ex,

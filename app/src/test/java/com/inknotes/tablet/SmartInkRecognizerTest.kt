@@ -324,4 +324,75 @@ class SmartInkRecognizerTest {
         val smoothAmp = smoothed.subList(1, smoothed.lastIndex).maxOf { kotlin.math.abs(it.y - 100f) }
         assertTrue("Smoothed jitter ($smoothAmp) should be lower than raw ($rawAmp)", smoothAmp < rawAmp)
     }
+
+    @Test
+    fun recognizesComplexShapesResistorDoubleArrowBlockArrowDiamondHexagonStarAndAxes() {
+        // 1. IEEE Resistor zig-zag (—/\/\/\—)
+        val resPts = polyline(
+            100f to 200f, 140f to 200f,
+            155f to 170f, 180f to 230f, 205f to 170f, 230f to 230f, 255f to 170f, 280f to 230f,
+            295f to 200f, 340f to 200f,
+            stepsPerSegment = 4
+        )
+        val resistor = SmartInkRecognizer.recognizeHeldShape(resPts, 0xFF111827, 3f)
+        assertNotNull(resistor)
+        assertEquals(ShapeKind.RESISTOR, resistor!!.kind)
+
+        // 2. Double-headed arrow (<--->) drawn in one continuous stroke
+        val dblPts = polyline(
+            135f to 180f, 100f to 200f, 300f to 200f, 265f to 180f,
+            stepsPerSegment = 5
+        )
+        val dblArrow = SmartInkRecognizer.recognizeHeldShape(dblPts, 0xFF2563EB, 3f)
+        assertNotNull(dblArrow)
+        assertEquals(ShapeKind.DOUBLE_ARROW, dblArrow!!.kind)
+
+        // 3. Filled Block Arrow (7 vertices closed)
+        val blockPts = polyline(
+            100f to 180f, 240f to 180f, 240f to 145f, 320f to 200f,
+            240f to 255f, 240f to 220f, 100f to 220f, 100f to 180f,
+            stepsPerSegment = 4
+        )
+        val blockArrow = SmartInkRecognizer.recognizeHeldShape(blockPts, 0xFFEF4444, 3f, shapeFillEnabled = true)
+        assertNotNull(blockArrow)
+        assertEquals(ShapeKind.BLOCK_ARROW, blockArrow!!.kind)
+        assertTrue(blockArrow.filled)
+        assertEquals(ShapeKind.BLOCK_ARROW.preferredFillAlpha, blockArrow.fillAlpha, 0.001f)
+
+        // 4. Diamond (rhombus)
+        val diamondPts = polyline(
+            200f to 100f, 300f to 200f, 200f to 300f, 100f to 200f, 200f to 100f,
+            stepsPerSegment = 5
+        )
+        val diamond = SmartInkRecognizer.recognizeHeldShape(diamondPts, 0xFF10B981, 3f)
+        assertNotNull(diamond)
+        assertEquals(ShapeKind.DIAMOND, diamond!!.kind)
+
+        // 5. Regular Hexagon
+        val hexCorners = (0..6).map { i ->
+            val a = (2.0 * PI * (i % 6)) / 6.0 - PI / 2.0
+            (250.0 + 100.0 * cos(a)).toFloat() to (250.0 + 100.0 * sin(a)).toFloat()
+        }.toTypedArray()
+        val hexPts = polyline(*hexCorners, stepsPerSegment = 5)
+        val hexagon = SmartInkRecognizer.recognizeHeldShape(hexPts, 0xFF7C3AED, 3f)
+        assertNotNull(hexagon)
+        assertEquals(ShapeKind.HEXAGON, hexagon!!.kind)
+
+        // 6. 5-point Star
+        val starCorners = (0..10).map { i ->
+            val a = (PI * (i % 10)) / 5.0 - PI / 2.0
+            val r = if (i % 2 == 0) 110.0 else 44.0
+            (250.0 + r * cos(a)).toFloat() to (250.0 + r * sin(a)).toFloat()
+        }.toTypedArray()
+        val starPts = polyline(*starCorners, stepsPerSegment = 4)
+        val star = SmartInkRecognizer.recognizeHeldShape(starPts, 0xFFF59E0B, 3f)
+        assertNotNull(star)
+        assertEquals(ShapeKind.STAR, star!!.kind)
+
+        // 7. 2D Coordinate Axes (L shape)
+        val axesPts = polyline(100f to 100f, 100f to 260f, 280f to 260f, stepsPerSegment = 6)
+        val axes = SmartInkRecognizer.recognizeHeldShape(axesPts, 0xFF111827, 3f)
+        assertNotNull(axes)
+        assertEquals(ShapeKind.AXES_2D, axes!!.kind)
+    }
 }

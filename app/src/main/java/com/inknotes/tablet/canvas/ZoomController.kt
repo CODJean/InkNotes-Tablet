@@ -1,6 +1,8 @@
 package com.inknotes.tablet.canvas
 
+import com.inknotes.tablet.model.NotePage
 import com.inknotes.tablet.model.PhotoElement
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -19,6 +21,8 @@ object ZoomController {
     const val DEFAULT_ZOOM_SCALE = 1.00f
     const val MAX_WRITING_ZOOM_SCALE = 9.50f
     const val MAX_WRITING_ZOOM_PERCENT = 950
+    const val INFINITE_PAN_LIMIT_PX = 120_000f
+    const val PAGE_STACK_GAP_UNITS = 56f
 
     /**
      * Computes the scale multiplier relative to the base page-fit transform at which
@@ -165,7 +169,10 @@ object ZoomController {
     }
 
     /**
-     * Clamps pan offsets so the page cannot be accidentally lost completely off-screen.
+     * Clamps pan offsets:
+     * - For infinite whiteboards, allows vast 2D panning (`±INFINITE_PAN_LIMIT_PX`).
+     * - For finite pages, keeps the page framed while optionally extending vertical bounds
+     *   to pan seamlessly into adjacent stacked pages (`allowScrollPrev` / `allowScrollNext`).
      */
     fun clampPan(
         panX: Float,
@@ -174,13 +181,75 @@ object ZoomController {
         pageWidth: Float,
         pageHeight: Float,
         viewportWidth: Float,
-        viewportHeight: Float
+        viewportHeight: Float,
+        isInfiniteBoard: Boolean = false,
+        allowScrollPrev: Boolean = false,
+        allowScrollNext: Boolean = false,
+        prevPageHeight: Float = pageHeight,
+        nextPageHeight: Float = pageHeight
     ): Pair<Float, Float> {
+        if (isInfiniteBoard) {
+            return panX.coerceIn(-INFINITE_PAN_LIMIT_PX, INFINITE_PAN_LIMIT_PX) to
+                panY.coerceIn(-INFINITE_PAN_LIMIT_PX, INFINITE_PAN_LIMIT_PX)
+        }
         val basePageScale = computePageFitScale(pageWidth, pageHeight, viewportWidth, viewportHeight)
-        val halfRenderedW = (pageWidth * basePageScale * scale) / 2f
-        val halfRenderedH = (pageHeight * basePageScale * scale) / 2f
+        val ppu = basePageScale * scale
+        val halfRenderedW = (pageWidth * ppu) / 2f
+        val halfRenderedH = (pageHeight * ppu) / 2f
         val maxPanX = (halfRenderedW + viewportWidth * 0.25f).coerceAtLeast(viewportWidth * 0.35f)
         val maxPanY = (halfRenderedH + viewportHeight * 0.25f).coerceAtLeast(viewportHeight * 0.35f)
-        return panX.coerceIn(-maxPanX, maxPanX) to panY.coerceIn(-maxPanY, maxPanY)
+        val minAllowedPanY = if (allowScrollNext) {
+            -(maxPanY + (nextPageHeight + PAGE_STACK_GAP_UNITS) * ppu)
+        } else -maxPanY
+        val maxAllowedPanY = if (allowScrollPrev) {
+            maxPanY + (prevPageHeight + PAGE_STACK_GAP_UNITS) * ppu
+        } else maxPanY
+        return panX.coerceIn(-maxPanX, maxPanX) to panY.coerceIn(minAllowedPanY, maxAllowedPanY)
+    }
+
+    /**
+     * Pure-Kotlin bounding box calculator for exporting an infinite whiteboard to PDF.
+     * Returns `(left, top) to (right, bottom)` wrapping all strokes, shapes, text boxes, and photos.
+     */
+    fun computeInfiniteContentBounds(
+        page: NotePage,
+        minPadding: Float = 80f
+    ): Pair<Pair<Float, Float>, Pair<Float, Float>> {
+        var minX = Float.POSITIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+
+        fun expand(x: Float, y: Float, pad: Float = 0f) {
+            minX = min(minX, x - pad)
+            minY = min(minY, y - pad)
+            maxX = max(maxX, x + pad)
+            maxY = max(maxY, y + pad)
+        }
+
+        page.strokes.forEach { s ->
+            val pad = s.baseWidth + 8f
+            s.points.forEach { p -> expand(p.x, p.y, pad) }
+        }
+        page.shapes.forEach { sh ->
+            val pad = sh.strokeWidth + 48f
+            expand(sh.startX, sh.startY, pad)
+            expand(sh.endX, sh.endY, pad)
+            if (sh.midX != null && sh.midY != null) expand(sh.midX, sh.midY, pad)
+        }
+        page.textBoxes.forEach { tb ->
+            expand(tb.x, tb.y, 12f)
+            expand(tb.x + tb.width, tb.y + max(120f, tb.text.length * 1.4f), 20f)
+        }
+        page.photos.forEach { ph ->
+            expand(ph.x, ph.y, 10f)
+            expand(ph.x + ph.width, ph.y + ph.height, 10f)
+        }
+
+        if (!minX.isFinite() || !minY.isFinite() || !maxX.isFinite() || !maxY.isFinite()) {
+            return (0f to 0f) to (page.width.coerceAtLeast(800f) to page.height.coerceAtLeast(600f))
+        }
+        return ((minX - minPadding) to (minY - minPadding)) to
+            ((maxX + minPadding) to (maxY + minPadding))
     }
 }

@@ -84,6 +84,32 @@ enum class PageOrientation(
 }
 
 @Serializable
+enum class PaperSize(
+    val labelEs: String,
+    val subtitleEs: String,
+    val portraitWidth: Float,
+    val portraitHeight: Float,
+    val isInfinite: Boolean = false
+) {
+    A4("A4", "210 × 297 mm · Estándar", 1000f, 1414f),
+    LETTER("Carta", "216 × 279 mm · US Letter", 1000f, 1294f),
+    LEGAL("Oficio", "216 × 356 mm · Largo", 1000f, 1647f),
+    A3("A3", "297 × 420 mm · Gran formato", 1414f, 2000f),
+    A5("A5", "148 × 210 mm · Compacto", 707f, 1000f),
+    TABLET_16_10("Tablet 16:10", "Pantalla completa", 1000f, 1600f),
+    SQUARE("Cuadrado", "1:1 · Mapas y esquemas", 1200f, 1200f),
+    INFINITE_BOARD("Pizarra sin final", "Lienzo infinito sin bordes", 1600f, 1200f, isInfinite = true);
+
+    fun dimensionsFor(orientation: PageOrientation): Pair<Float, Float> {
+        if (isInfinite) return 1600f to 1200f
+        if (this == SQUARE) return 1200f to 1200f
+        val minDim = minOf(portraitWidth, portraitHeight)
+        val maxDim = maxOf(portraitWidth, portraitHeight)
+        return if (orientation == PageOrientation.PORTRAIT) minDim to maxDim else maxDim to minDim
+    }
+}
+
+@Serializable
 data class NotebookMeta(
     val id: String = newId(),
     val title: String,
@@ -93,6 +119,7 @@ data class NotebookMeta(
     val coverStyle: CoverStyle = CoverStyle.CLASSIC_NAVY,
     val defaultTemplate: PaperTemplate = PaperTemplate.RULED,
     val defaultTone: PaperTone = PaperTone.GOODNOTES_CREAM,
+    val defaultPaperSize: PaperSize = PaperSize.A4,
     val orientation: PageOrientation = PageOrientation.PORTRAIT,
     val pageCount: Int = 1,
     val hasSourcePdf: Boolean = false,
@@ -149,12 +176,57 @@ enum class ScribbleSensitivity(val labelEs: String, val descriptionEs: String) {
 }
 
 @Serializable
-enum class ShapeKind(val label: String) {
-    LINE("Línea"),
-    RECTANGLE("Rectángulo"),
-    OVAL("Círculo / Elipse"),
-    TRIANGLE("Triángulo"),
-    ARROW("Flecha")
+enum class ShapeCategory(val labelEs: String) {
+    BASIC("Básicas y Polígonos"),
+    ARROWS("Flechas y Conectores"),
+    CIRCUITS("Electrónica y Física"),
+    DIAGRAMS("Diagramas y Mate")
+}
+
+@Serializable
+enum class ShapeKind(
+    val label: String,
+    val category: ShapeCategory = ShapeCategory.BASIC
+) {
+    LINE("Línea", ShapeCategory.BASIC),
+    RECTANGLE("Rectángulo", ShapeCategory.BASIC),
+    ROUNDED_RECT("Rect. redondeado", ShapeCategory.BASIC),
+    OVAL("Círculo / Elipse", ShapeCategory.BASIC),
+    TRIANGLE("Triángulo", ShapeCategory.BASIC),
+    RIGHT_TRIANGLE("Triángulo rectángulo", ShapeCategory.BASIC),
+    DIAMOND("Rombo", ShapeCategory.BASIC),
+    PARALLELOGRAM("Paralelogramo", ShapeCategory.BASIC),
+    PENTAGON("Pentágono", ShapeCategory.BASIC),
+    HEXAGON("Hexágono", ShapeCategory.BASIC),
+    STAR("Estrella", ShapeCategory.BASIC),
+    ARROW("Flecha simple", ShapeCategory.ARROWS),
+    DOUBLE_ARROW("Flecha doble", ShapeCategory.ARROWS),
+    BLOCK_ARROW("Flecha con relleno", ShapeCategory.ARROWS),
+    RESISTOR("Resistencia (Ω)", ShapeCategory.CIRCUITS),
+    CAPACITOR("Condensador", ShapeCategory.CIRCUITS),
+    INDUCTOR("Bobina / Inductor", ShapeCategory.CIRCUITS),
+    DIODE("Diodo", ShapeCategory.CIRCUITS),
+    VOLTAGE_SOURCE("Fuente DC (+/-)", ShapeCategory.CIRCUITS),
+    GROUND("Tierra (GND)", ShapeCategory.CIRCUITS),
+    AXES_2D("Ejes X / Y", ShapeCategory.DIAGRAMS),
+    SINE_WAVE("Onda senoidal", ShapeCategory.DIAGRAMS),
+    CYLINDER("Cilindro", ShapeCategory.DIAGRAMS),
+    CLOUD_CALLOUT("Bocadillo", ShapeCategory.DIAGRAMS);
+
+    val isClosedFillable: Boolean
+        get() = when (this) {
+            RECTANGLE, ROUNDED_RECT, OVAL, TRIANGLE, RIGHT_TRIANGLE,
+            DIAMOND, PARALLELOGRAM, PENTAGON, HEXAGON, STAR,
+            BLOCK_ARROW, DIODE, VOLTAGE_SOURCE, CYLINDER, CLOUD_CALLOUT -> true
+            LINE, ARROW, DOUBLE_ARROW, RESISTOR, CAPACITOR,
+            INDUCTOR, GROUND, AXES_2D, SINE_WAVE -> false
+        }
+
+    val preferredFillAlpha: Float
+        get() = when (this) {
+            BLOCK_ARROW, DIODE -> 0.24f
+            else -> 0.11f
+        }
 }
 
 @Serializable
@@ -233,6 +305,8 @@ data class NotePage(
     val pageNumber: Int,
     val template: PaperTemplate = PaperTemplate.RULED,
     val tone: PaperTone = PaperTone.GOODNOTES_CREAM,
+    val paperSize: PaperSize = PaperSize.A4,
+    val isInfiniteBoard: Boolean = false,
     val width: Float = 1000f,
     val height: Float = 1414f,
     val pdfPageIndex: Int? = null,

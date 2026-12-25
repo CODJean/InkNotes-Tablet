@@ -13,6 +13,7 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import com.inknotes.tablet.canvas.PaperRenderer
+import com.inknotes.tablet.canvas.ZoomController
 import com.inknotes.tablet.data.NotebookRepository
 import com.inknotes.tablet.model.CoverStyle
 import com.inknotes.tablet.model.FolderItem
@@ -326,32 +327,67 @@ class PdfImportExportManager(
             }
 
             pages.forEachIndexed { index, page ->
-                // Print-quality PDF size (A4 scale around 1000 x 1414 -> 595 x 842 pt)
-                val targetScale = min(595f / page.width, 842f / page.height)
-                    .takeIf { it.isFinite() && it > 0f } ?: 0.595f
-                val outW = (page.width * targetScale).roundToInt().coerceAtLeast(200)
-                val outH = (page.height * targetScale).roundToInt().coerceAtLeast(200)
+                val isInfinite = page.isInfiniteBoard || page.paperSize.isInfinite
+                if (isInfinite) {
+                    val bounds = ZoomController.computeInfiniteContentBounds(page, minPadding = 80f)
+                    val minX = bounds.first.first
+                    val minY = bounds.first.second
+                    val maxX = bounds.second.first
+                    val maxY = bounds.second.second
+                    val contentW = (maxX - minX).coerceAtLeast(600f)
+                    val contentH = (maxY - minY).coerceAtLeast(600f)
+                    val targetScale = min(842f / contentW, 842f / contentH)
+                        .takeIf { it.isFinite() && it > 0f } ?: 0.5f
+                    val outW = (contentW * targetScale).roundToInt().coerceAtLeast(240)
+                    val outH = (contentH * targetScale).roundToInt().coerceAtLeast(240)
 
-                val pageInfo = PdfDocument.PageInfo.Builder(outW, outH, index + 1).create()
-                val pdfPage = pdfDoc.startPage(pageInfo)
-                val canvas: Canvas = pdfPage.canvas
-                canvas.save()
-                canvas.scale(outW / page.width, outH / page.height)
+                    val pageInfo = PdfDocument.PageInfo.Builder(outW, outH, index + 1).create()
+                    val pdfPage = pdfDoc.startPage(pageInfo)
+                    val canvas: Canvas = pdfPage.canvas
+                    canvas.save()
+                    canvas.scale(outW / contentW, outH / contentH)
+                    canvas.translate(-minX, -minY)
+                    PaperRenderer.drawPageBackground(
+                        canvas = canvas,
+                        page = page,
+                        pdfBaseBitmap = null,
+                        visibleWorldRect = android.graphics.RectF(minX, minY, minX + contentW, minY + contentH)
+                    )
+                    PaperRenderer.drawPageElements(
+                        canvas = canvas,
+                        page = page,
+                        photoProvider = ::loadPhoto
+                    )
+                    canvas.restore()
+                    pdfDoc.finishPage(pdfPage)
+                } else {
+                    // Print-quality PDF size (A4 scale around 1000 x 1414 -> 595 x 842 pt)
+                    val targetScale = min(595f / page.width, 842f / page.height)
+                        .takeIf { it.isFinite() && it > 0f } ?: 0.595f
+                    val outW = (page.width * targetScale).roundToInt().coerceAtLeast(200)
+                    val outH = (page.height * targetScale).roundToInt().coerceAtLeast(200)
 
-                val basePdfBmp = page.pdfPageIndex?.let { pdfIdx ->
-                    renderBasePageBitmap(notebookId, pdfIdx, maxDimensionPx = 2048)
+                    val pageInfo = PdfDocument.PageInfo.Builder(outW, outH, index + 1).create()
+                    val pdfPage = pdfDoc.startPage(pageInfo)
+                    val canvas: Canvas = pdfPage.canvas
+                    canvas.save()
+                    canvas.scale(outW / page.width, outH / page.height)
+
+                    val basePdfBmp = page.pdfPageIndex?.let { pdfIdx ->
+                        renderBasePageBitmap(notebookId, pdfIdx, maxDimensionPx = 2048)
+                    }
+
+                    PaperRenderer.drawPageBackground(canvas, page, basePdfBmp)
+                    PaperRenderer.drawPageElements(
+                        canvas = canvas,
+                        page = page,
+                        photoProvider = ::loadPhoto
+                    )
+
+                    canvas.restore()
+                    pdfDoc.finishPage(pdfPage)
+                    basePdfBmp?.recycle()
                 }
-
-                PaperRenderer.drawPageBackground(canvas, page, basePdfBmp)
-                PaperRenderer.drawPageElements(
-                    canvas = canvas,
-                    page = page,
-                    photoProvider = ::loadPhoto
-                )
-
-                canvas.restore()
-                pdfDoc.finishPage(pdfPage)
-                basePdfBmp?.recycle()
             }
 
             photoCache.values.forEach { it?.recycle() }

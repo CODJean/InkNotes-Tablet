@@ -6,6 +6,7 @@ import com.inknotes.tablet.model.PenTool
 import com.inknotes.tablet.model.ShapeKind
 import com.inknotes.tablet.model.StrokePoint
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -45,6 +46,20 @@ class SmartInkRecognizerTest {
         val rect = SmartInkRecognizer.recognizeHeldShape(rectPts, 0xFF059669, 4f)
         assertNotNull(rect)
         assertEquals(ShapeKind.RECTANGLE, rect!!.kind)
+        assertTrue(rect.filled)
+        assertEquals(0.11f, rect.fillAlpha, 0.001f)
+
+        // 3b. With shapeFillEnabled = false and 0.5pt hairline stroke
+        val thinRect = SmartInkRecognizer.recognizeHeldShape(
+            rectPts,
+            0xFF111827,
+            0.5f,
+            shapeFillEnabled = false
+        )
+        assertNotNull(thinRect)
+        assertEquals(ShapeKind.RECTANGLE, thinRect!!.kind)
+        assertFalse(thinRect.filled)
+        assertEquals(0.5f, thinRect.strokeWidth, 0.001f)
 
         // 4. Hand-drawn triangle loop -> ShapeKind.TRIANGLE
         val triPts = buildList {
@@ -55,6 +70,8 @@ class SmartInkRecognizerTest {
         val tri = SmartInkRecognizer.recognizeHeldShape(triPts, 0xFFDC2626, 4f)
         assertNotNull(tri)
         assertEquals(ShapeKind.TRIANGLE, tri!!.kind)
+        assertTrue(tri.filled)
+        assertEquals(0.11f, tri.fillAlpha, 0.001f)
     }
 
     @Test

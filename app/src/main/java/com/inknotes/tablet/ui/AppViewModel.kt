@@ -676,7 +676,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectStrokeWidth(width: Float) {
-        _uiState.update { it.copy(activeStrokeWidth = width.coerceIn(1.0f, 60f)) }
+        _uiState.update { it.copy(activeStrokeWidth = width.coerceIn(0.5f, 60f)) }
     }
 
     fun selectOpacity(opacity: Float) {
@@ -747,6 +747,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateEraseHighlighterOnly(enabled: Boolean) {
         val updated = _uiState.value.settings.copy(eraseHighlighterOnly = enabled)
+        settingsStore.save(updated)
+        _uiState.update { it.copy(settings = updated) }
+    }
+
+    fun updateShapeFillEnabled(enabled: Boolean) {
+        val updated = _uiState.value.settings.copy(shapeFillEnabled = enabled)
         settingsStore.save(updated)
         _uiState.update { it.copy(settings = updated) }
     }

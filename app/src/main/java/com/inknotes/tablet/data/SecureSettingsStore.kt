@@ -46,6 +46,7 @@ data class AppSettings(
     val scribbleToEraseEnabled: Boolean = true,
     val autoStraightHighlighter: Boolean = true,
     val eraseHighlighterOnly: Boolean = false,
+    val shapeFillEnabled: Boolean = true,
 
     // Security Suite settings
     val appLockEnabled: Boolean = false,
@@ -146,6 +147,7 @@ class SecureSettingsStore(context: Context) {
             scribbleToEraseEnabled = prefs.getBoolean(KEY_SCRIBBLE_ERASE, true),
             autoStraightHighlighter = prefs.getBoolean(KEY_AUTO_STRAIGHT_HL, true),
             eraseHighlighterOnly = prefs.getBoolean(KEY_ERASE_HL_ONLY, false),
+            shapeFillEnabled = prefs.getBoolean(KEY_SHAPE_FILL_ENABLED, true),
             appLockEnabled = prefs.getBoolean(KEY_APP_LOCK_ENABLED, false),
             pinHash = prefs.getString(KEY_PIN_HASH, "") ?: "",
             pinSalt = prefs.getString(KEY_PIN_SALT, "") ?: "",
@@ -185,6 +187,7 @@ class SecureSettingsStore(context: Context) {
             .putBoolean(KEY_SCRIBBLE_ERASE, settings.scribbleToEraseEnabled)
             .putBoolean(KEY_AUTO_STRAIGHT_HL, settings.autoStraightHighlighter)
             .putBoolean(KEY_ERASE_HL_ONLY, settings.eraseHighlighterOnly)
+            .putBoolean(KEY_SHAPE_FILL_ENABLED, settings.shapeFillEnabled)
             .putBoolean(KEY_APP_LOCK_ENABLED, settings.appLockEnabled)
             .putString(KEY_PIN_HASH, settings.pinHash)
             .putString(KEY_PIN_SALT, settings.pinSalt)
@@ -254,6 +257,7 @@ class SecureSettingsStore(context: Context) {
         private const val KEY_SCRIBBLE_ERASE = "scribble_to_erase"
         private const val KEY_AUTO_STRAIGHT_HL = "auto_straight_hl"
         private const val KEY_ERASE_HL_ONLY = "erase_hl_only"
+        private const val KEY_SHAPE_FILL_ENABLED = "shape_fill_enabled"
         private const val KEY_APP_LOCK_ENABLED = "app_lock_enabled"
         private const val KEY_PIN_HASH = "pin_hash"
         private const val KEY_PIN_SALT = "pin_salt"

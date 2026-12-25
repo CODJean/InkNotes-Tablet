@@ -390,6 +390,7 @@ class MainActivity : FragmentActivity() {
                                 onToggleScribbleToErase = viewModel::updateScribbleToErase,
                                 onToggleAutoStraightHighlighter = viewModel::updateAutoStraightHighlighter,
                                 onToggleEraseHighlighterOnly = viewModel::updateEraseHighlighterOnly,
+                                onToggleShapeFill = viewModel::updateShapeFillEnabled,
                                 onClearPageInk = viewModel::clearActivePageInk,
                                 onToggleCaptureMode = viewModel::setCaptureMode,
                                 onRequestTakePhoto = ::launchCameraCapture,

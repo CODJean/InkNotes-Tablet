@@ -162,6 +162,7 @@ fun NotebookEditorScreen(
     onToggleScribbleToErase: (Boolean) -> Unit,
     onToggleAutoStraightHighlighter: (Boolean) -> Unit,
     onToggleEraseHighlighterOnly: (Boolean) -> Unit,
+    onToggleShapeFill: (Boolean) -> Unit,
     onClearPageInk: () -> Unit,
     onToggleCaptureMode: (Boolean) -> Unit,
     onRequestTakePhoto: () -> Unit,
@@ -575,7 +576,8 @@ fun NotebookEditorScreen(
                             holdToShapeEnabled = state.settings.holdToShapeEnabled,
                             scribbleToEraseEnabled = state.settings.scribbleToEraseEnabled,
                             autoStraightHighlighter = state.settings.autoStraightHighlighter,
-                            eraseHighlighterOnly = state.settings.eraseHighlighterOnly
+                            eraseHighlighterOnly = state.settings.eraseHighlighterOnly,
+                            shapeFillEnabled = state.settings.shapeFillEnabled
                         )
                     }
                 )
@@ -640,6 +642,18 @@ fun NotebookEditorScreen(
                                     showShapeMenu = true
                                 }
                                 DropdownMenu(expanded = showShapeMenu, onDismissRequest = { showShapeMenu = false }) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                if (state.settings.shapeFillEnabled) "Relleno suave: ACTIVADO"
+                                                else "Relleno suave: Desactivado",
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (state.settings.shapeFillEnabled) palette.primaryAccent else palette.textPrimary
+                                            )
+                                        },
+                                        onClick = { onToggleShapeFill(!state.settings.shapeFillEnabled) }
+                                    )
+                                    HorizontalDivider()
                                     ShapeKind.entries.forEach { kind ->
                                         DropdownMenuItem(
                                             text = { Text(kind.label) },
@@ -675,9 +689,14 @@ fun NotebookEditorScreen(
                                 ) {
                                     Icon(Icons.Rounded.LineWeight, contentDescription = "Grosor y opacidad", tint = palette.primaryAccent, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
+                                    val widthLabel = if (state.activeStrokeWidth < 10f) {
+                                        String.format(java.util.Locale.US, "%.1fpt", state.activeStrokeWidth)
+                                    } else {
+                                        "${state.activeStrokeWidth.roundToInt()}pt"
+                                    }
                                     Text(
                                         if (isEraser) "${state.activeEraserWidth.roundToInt()}pt"
-                                        else "${String.format("%.0f", state.activeStrokeWidth)}pt · ${(state.activeOpacity * 100).roundToInt()}%",
+                                        else "$widthLabel · ${(state.activeOpacity * 100).roundToInt()}%",
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = palette.textPrimary
@@ -887,10 +906,12 @@ fun NotebookEditorScreen(
             holdToShapeEnabled = state.settings.holdToShapeEnabled,
             scribbleToEraseEnabled = state.settings.scribbleToEraseEnabled,
             autoStraightHighlighter = state.settings.autoStraightHighlighter,
+            shapeFillEnabled = state.settings.shapeFillEnabled,
             onStabilizationChange = onStabilizationChange,
             onToggleHoldToShape = onToggleHoldToShape,
             onToggleScribbleToErase = onToggleScribbleToErase,
             onToggleAutoStraightHighlighter = onToggleAutoStraightHighlighter,
+            onToggleShapeFill = onToggleShapeFill,
             onDismiss = { showSmartAssist = false }
         )
     }

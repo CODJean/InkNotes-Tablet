@@ -89,7 +89,7 @@ fun BrushStudioDialog(
     val quickSizes = if (tool == PenTool.HIGHLIGHTER) {
         listOf(12f, 20f, 28f, 38f, 52f)
     } else {
-        listOf(1.5f, 3.0f, 5.0f, 8.5f, 14f, 22f)
+        listOf(0.5f, 1.0f, 2.0f, 3.5f, 5.0f, 8.5f, 14f)
     }
 
     Dialog(onDismissRequest = onDismiss) {
@@ -143,7 +143,7 @@ fun BrushStudioDialog(
                             path = path,
                             color = previewColor,
                             style = Stroke(
-                                width = width.coerceIn(1.5f, 44f),
+                                width = width.coerceIn(0.5f, 44f),
                                 cap = if (tool == PenTool.HIGHLIGHTER || tool == PenTool.CALLIGRAPHY_PEN) StrokeCap.Square else StrokeCap.Round,
                                 join = StrokeJoin.Round
                             )
@@ -153,14 +153,14 @@ fun BrushStudioDialog(
 
                 Text("Tamaño del trazo", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                 Slider(
-                    value = width.coerceIn(1f, maxRange),
+                    value = width.coerceIn(0.5f, maxRange),
                     onValueChange = onWidthChange,
-                    valueRange = 1f..maxRange
+                    valueRange = 0.5f..maxRange
                 )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     quickSizes.forEach { sz ->
                         FilterChip(
-                            selected = kotlin.math.abs(width - sz) < 0.8f,
+                            selected = kotlin.math.abs(width - sz) < 0.22f,
                             onClick = { onWidthChange(sz) },
                             label = { Text("${if (sz % 1f == 0f) sz.toInt() else sz}", fontSize = 12.sp) }
                         )
@@ -379,10 +379,12 @@ fun SmartWritingAssistDialog(
     holdToShapeEnabled: Boolean,
     scribbleToEraseEnabled: Boolean,
     autoStraightHighlighter: Boolean,
+    shapeFillEnabled: Boolean,
     onStabilizationChange: (Float) -> Unit,
     onToggleHoldToShape: (Boolean) -> Unit,
     onToggleScribbleToErase: (Boolean) -> Unit,
     onToggleAutoStraightHighlighter: (Boolean) -> Unit,
+    onToggleShapeFill: (Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
     AlertDialog(
@@ -432,6 +434,14 @@ fun SmartWritingAssistDialog(
                         Text("Alinea automáticamente tus subrayados horizontales o verticales.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Switch(checked = autoStraightHighlighter, onCheckedChange = onToggleAutoStraightHighlighter)
+                }
+
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Fondo suave en rectángulos y figuras", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                        Text("Rellena el interior con baja opacidad del color del borde para resaltar fórmulas y texto.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(checked = shapeFillEnabled, onCheckedChange = onToggleShapeFill)
                 }
             }
         },

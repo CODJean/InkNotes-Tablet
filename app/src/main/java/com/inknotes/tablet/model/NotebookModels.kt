@@ -191,7 +191,9 @@ data class ShapeElement(
     val midY: Float? = null,
     val colorArgb: Long = 0xFF1B4FD8,
     val strokeWidth: Float = 4.0f,
-    val opacity: Float = 1.0f
+    val opacity: Float = 1.0f,
+    val filled: Boolean = true,
+    val fillAlpha: Float = 0.11f
 )
 
 @Serializable

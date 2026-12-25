@@ -115,7 +115,8 @@ object SmartInkRecognizer {
         points: List<StrokePoint>,
         colorArgb: Long,
         strokeWidth: Float,
-        opacity: Float = 1.0f
+        opacity: Float = 1.0f,
+        shapeFillEnabled: Boolean = true
     ): ShapeElement? {
         if (points.size < 4) return null
         val totalLen = polylineLength(points)
@@ -154,7 +155,9 @@ object SmartInkRecognizer {
                     endY = ey,
                     colorArgb = colorArgb,
                     strokeWidth = strokeWidth,
-                    opacity = opacity
+                    opacity = opacity,
+                    filled = false,
+                    fillAlpha = 0f
                 )
             }
             return null
@@ -175,7 +178,9 @@ object SmartInkRecognizer {
                 endY = simplified[2].y,
                 colorArgb = colorArgb,
                 strokeWidth = strokeWidth,
-                opacity = opacity
+                opacity = opacity,
+                filled = shapeFillEnabled,
+                fillAlpha = 0.11f
             )
         }
 
@@ -205,15 +210,15 @@ object SmartInkRecognizer {
         val meanRectErrNorm = (rectEdgeErrSum / points.size) / min(w, h).coerceAtLeast(1f)
 
         if (simplified.size == 4 && meanRectErrNorm < 0.16f && meanRectErrNorm < meanRadialErr * 0.95f) {
-            return buildSnappedRect(minX, minY, maxX, maxY, colorArgb, strokeWidth, opacity)
+            return buildSnappedRect(minX, minY, maxX, maxY, colorArgb, strokeWidth, opacity, shapeFillEnabled)
         }
 
         if (meanRadialErr < 0.16f) {
-            return buildSnappedOval(minX, minY, maxX, maxY, colorArgb, strokeWidth, opacity)
+            return buildSnappedOval(minX, minY, maxX, maxY, colorArgb, strokeWidth, opacity, shapeFillEnabled)
         }
 
         return when {
-            simplified.size == 4 -> buildSnappedRect(minX, minY, maxX, maxY, colorArgb, strokeWidth, opacity)
+            simplified.size == 4 -> buildSnappedRect(minX, minY, maxX, maxY, colorArgb, strokeWidth, opacity, shapeFillEnabled)
             simplified.size == 3 -> ShapeElement(
                 kind = ShapeKind.TRIANGLE,
                 startX = simplified[0].x,
@@ -224,16 +229,18 @@ object SmartInkRecognizer {
                 endY = simplified[2].y,
                 colorArgb = colorArgb,
                 strokeWidth = strokeWidth,
-                opacity = opacity
+                opacity = opacity,
+                filled = shapeFillEnabled,
+                fillAlpha = 0.11f
             )
-            meanRectErrNorm < 0.18f -> buildSnappedRect(minX, minY, maxX, maxY, colorArgb, strokeWidth, opacity)
-            else -> buildSnappedOval(minX, minY, maxX, maxY, colorArgb, strokeWidth, opacity)
+            meanRectErrNorm < 0.18f -> buildSnappedRect(minX, minY, maxX, maxY, colorArgb, strokeWidth, opacity, shapeFillEnabled)
+            else -> buildSnappedOval(minX, minY, maxX, maxY, colorArgb, strokeWidth, opacity, shapeFillEnabled)
         }
     }
 
     private fun buildSnappedRect(
         minX: Float, minY: Float, maxX: Float, maxY: Float,
-        colorArgb: Long, strokeWidth: Float, opacity: Float
+        colorArgb: Long, strokeWidth: Float, opacity: Float, shapeFillEnabled: Boolean
     ): ShapeElement {
         val w = maxX - minX
         val h = maxY - minY
@@ -250,7 +257,9 @@ object SmartInkRecognizer {
                 endY = cy + side * 0.5f,
                 colorArgb = colorArgb,
                 strokeWidth = strokeWidth,
-                opacity = opacity
+                opacity = opacity,
+                filled = shapeFillEnabled,
+                fillAlpha = 0.11f
             )
         }
         return ShapeElement(
@@ -261,13 +270,15 @@ object SmartInkRecognizer {
             endY = maxY,
             colorArgb = colorArgb,
             strokeWidth = strokeWidth,
-            opacity = opacity
+            opacity = opacity,
+            filled = shapeFillEnabled,
+            fillAlpha = 0.11f
         )
     }
 
     private fun buildSnappedOval(
         minX: Float, minY: Float, maxX: Float, maxY: Float,
-        colorArgb: Long, strokeWidth: Float, opacity: Float
+        colorArgb: Long, strokeWidth: Float, opacity: Float, shapeFillEnabled: Boolean
     ): ShapeElement {
         val w = maxX - minX
         val h = maxY - minY
@@ -284,7 +295,9 @@ object SmartInkRecognizer {
                 endY = cy + d * 0.5f,
                 colorArgb = colorArgb,
                 strokeWidth = strokeWidth,
-                opacity = opacity
+                opacity = opacity,
+                filled = shapeFillEnabled,
+                fillAlpha = 0.11f
             )
         }
         return ShapeElement(
@@ -295,7 +308,9 @@ object SmartInkRecognizer {
             endY = maxY,
             colorArgb = colorArgb,
             strokeWidth = strokeWidth,
-            opacity = opacity
+            opacity = opacity,
+            filled = shapeFillEnabled,
+            fillAlpha = 0.11f
         )
     }
 
@@ -346,7 +361,9 @@ object SmartInkRecognizer {
             endY = ey,
             colorArgb = colorArgb,
             strokeWidth = strokeWidth,
-            opacity = opacity
+            opacity = opacity,
+            filled = false,
+            fillAlpha = 0f
         )
     }
 

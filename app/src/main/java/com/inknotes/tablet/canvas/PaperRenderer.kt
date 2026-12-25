@@ -47,6 +47,9 @@ object PaperRenderer {
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
+    private val shapeFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
     private val imagePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
     fun drawPageBackground(
@@ -257,9 +260,9 @@ object PaperRenderer {
             }
         }
 
-        // 3. Shapes layer
+        // 3. Soft translucent fills for closed shapes underneath handwriting & text so ink pops
         for (shape in page.shapes) {
-            drawShape(canvas, shape, isSelected = selectedIds.contains(shape.id))
+            drawShapeFill(canvas, shape)
         }
 
         // 4. Opaque pen / brush / pencil / calligraphy ink layer
@@ -272,6 +275,11 @@ object PaperRenderer {
         // 5. Text boxes layer
         for (tb in page.textBoxes) {
             drawTextBox(canvas, tb, isSelected = selectedIds.contains(tb.id))
+        }
+
+        // 6. Crisp shape borders rendered on top of strokes & text
+        for (shape in page.shapes) {
+            drawShapeBorder(canvas, shape, isSelected = selectedIds.contains(shape.id))
         }
     }
 
@@ -332,14 +340,14 @@ object PaperRenderer {
         val totalCount = if (predictedTip != null) points.size + 1 else points.size
         if (totalCount == 1) {
             val pt = points[0]
-            val r = ((baseWidth * widthFactor(tool, pt.pressure, 0f)) / 2f).coerceAtLeast(1.2f)
+            val r = ((baseWidth * widthFactor(tool, pt.pressure, 0f)) / 2f).coerceAtLeast(0.25f)
             bgPaint.color = baseColor
             canvas.drawCircle(pt.x, pt.y, r, bgPaint)
             return
         }
 
         if (tool == PenTool.BALLPOINT_PEN || isHighlighter) {
-            strokePaint.strokeWidth = baseWidth.coerceAtLeast(1.0f)
+            strokePaint.strokeWidth = baseWidth.coerceAtLeast(0.5f)
             canvas.drawPath(buildSmoothPath(points, predictedTip), strokePaint)
             return
         }
@@ -361,7 +369,7 @@ object PaperRenderer {
             segPath.moveTo(prevMidX, prevMidY)
             segPath.quadTo(prevX, prevY, midX, midY)
             val pressureAvg = (prevP + pt.pressure) * 0.5f
-            strokePaint.strokeWidth = (baseWidth * widthFactor(tool, pressureAvg, segAngle)).coerceAtLeast(1.0f)
+            strokePaint.strokeWidth = (baseWidth * widthFactor(tool, pressureAvg, segAngle)).coerceAtLeast(0.35f)
             canvas.drawPath(segPath, strokePaint)
 
             prevMidX = midX
@@ -377,7 +385,7 @@ object PaperRenderer {
         segPath.moveTo(prevMidX, prevMidY)
         segPath.quadTo(prevX, prevY, finalPt.x, finalPt.y)
         strokePaint.strokeWidth = (baseWidth * widthFactor(tool, (prevP + finalPt.pressure) * 0.5f, tailAngle))
-            .coerceAtLeast(1.0f)
+            .coerceAtLeast(0.35f)
         canvas.drawPath(segPath, strokePaint)
     }
 
@@ -419,7 +427,20 @@ object PaperRenderer {
         return path
     }
 
-    fun drawShape(canvas: Canvas, shape: ShapeElement, isSelected: Boolean = false) {
+    fun drawShapeFill(canvas: Canvas, shape: ShapeElement) {
+        if (!shape.filled || shape.fillAlpha <= 0f) return
+        if (shape.kind != ShapeKind.RECTANGLE && shape.kind != ShapeKind.OVAL && shape.kind != ShapeKind.TRIANGLE) return
+        val alpha = (shape.fillAlpha.coerceIn(0.04f, 0.35f) * shape.opacity.coerceIn(0.15f, 1.0f) * 255f)
+            .toInt().coerceIn(8, 120)
+        val c = shape.colorArgb.toInt()
+        shapeFillPaint.color = Color.argb(alpha, Color.red(c), Color.green(c), Color.blue(c))
+        drawShapeGeom(canvas, shape, shapeFillPaint)
+    }
+
+    fun drawShapeBorder(canvas: Canvas, shape: ShapeElement, isSelected: Boolean = false) {
+        val isRect = shape.kind == ShapeKind.RECTANGLE
+        shapePaint.strokeCap = if (isRect) Paint.Cap.SQUARE else Paint.Cap.ROUND
+        shapePaint.strokeJoin = if (isRect) Paint.Join.MITER else Paint.Join.ROUND
         if (isSelected) {
             shapePaint.color = Color.argb(95, 14, 165, 233)
             shapePaint.strokeWidth = shape.strokeWidth + 10f
@@ -428,8 +449,15 @@ object PaperRenderer {
         val alpha = (shape.opacity.coerceIn(0.15f, 1.0f) * 255f).toInt().coerceIn(38, 255)
         val c = shape.colorArgb.toInt()
         shapePaint.color = Color.argb(alpha, Color.red(c), Color.green(c), Color.blue(c))
-        shapePaint.strokeWidth = shape.strokeWidth.coerceAtLeast(1.2f)
+        shapePaint.strokeWidth = shape.strokeWidth.coerceAtLeast(0.5f)
         drawShapeGeom(canvas, shape, shapePaint)
+        shapePaint.strokeCap = Paint.Cap.ROUND
+        shapePaint.strokeJoin = Paint.Join.ROUND
+    }
+
+    fun drawShape(canvas: Canvas, shape: ShapeElement, isSelected: Boolean = false) {
+        drawShapeFill(canvas, shape)
+        drawShapeBorder(canvas, shape, isSelected)
     }
 
     private fun drawShapeGeom(canvas: Canvas, shape: ShapeElement, paint: Paint) {

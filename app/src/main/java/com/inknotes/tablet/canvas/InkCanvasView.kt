@@ -88,6 +88,7 @@ class InkCanvasView(context: Context) : View(context) {
     private var scribbleToEraseEnabled: Boolean = true
     private var autoStraightHighlighter: Boolean = true
     private var eraseHighlighterOnly: Boolean = false
+    private var shapeFillEnabled: Boolean = true
 
     // Zoom & pan transform state (clamped by ZoomController strictly up to 950%)
     private var canvasScale: Float = ZoomController.DEFAULT_ZOOM_SCALE
@@ -199,7 +200,8 @@ class InkCanvasView(context: Context) : View(context) {
             points = activePoints,
             colorArgb = activeColorArgb,
             strokeWidth = activeStrokeWidth,
-            opacity = activeOpacity
+            opacity = activeOpacity,
+            shapeFillEnabled = shapeFillEnabled
         )
         if (recognized != null) {
             heldPreviewShape = recognized
@@ -365,12 +367,13 @@ class InkCanvasView(context: Context) : View(context) {
         holdToShapeEnabled: Boolean,
         scribbleToEraseEnabled: Boolean,
         autoStraightHighlighter: Boolean,
-        eraseHighlighterOnly: Boolean
+        eraseHighlighterOnly: Boolean,
+        shapeFillEnabled: Boolean
     ) {
         val toolChanged = activeTool != tool
         activeTool = tool
         activeColorArgb = colorArgb
-        activeStrokeWidth = strokeWidth.coerceIn(1f, 64f)
+        activeStrokeWidth = strokeWidth.coerceIn(0.5f, 64f)
         activeOpacity = opacity.coerceIn(0.15f, 1.0f)
         activeEraserWidth = eraserWidth.coerceIn(10f, 90f)
         activeShapeKind = shapeKind
@@ -382,6 +385,7 @@ class InkCanvasView(context: Context) : View(context) {
         this.scribbleToEraseEnabled = scribbleToEraseEnabled
         this.autoStraightHighlighter = autoStraightHighlighter
         this.eraseHighlighterOnly = eraseHighlighterOnly
+        this.shapeFillEnabled = shapeFillEnabled
 
         if (toolChanged && tool != PenTool.LASSO && selectedIds.isNotEmpty()) {
             selectedIds.clear()
@@ -652,6 +656,9 @@ class InkCanvasView(context: Context) : View(context) {
         val sStart = shapeStart
         val sCurr = shapeCurrent
         if (sStart != null && sCurr != null && activeTool == PenTool.SHAPES) {
+            val isClosed = activeShapeKind == ShapeKind.RECTANGLE ||
+                activeShapeKind == ShapeKind.OVAL ||
+                activeShapeKind == ShapeKind.TRIANGLE
             PaperRenderer.drawShape(
                 canvas,
                 ShapeElement(
@@ -662,7 +669,9 @@ class InkCanvasView(context: Context) : View(context) {
                     endY = sCurr.y,
                     colorArgb = activeColorArgb,
                     strokeWidth = activeStrokeWidth,
-                    opacity = activeOpacity
+                    opacity = activeOpacity,
+                    filled = shapeFillEnabled && isClosed,
+                    fillAlpha = 0.11f
                 )
             )
         }
@@ -1205,6 +1214,9 @@ class InkCanvasView(context: Context) : View(context) {
         val start = shapeStart
         val wp = screenToWorld(event.getX(idx), event.getY(idx))
         if (start != null && hypot((wp.x - start.x).toDouble(), (wp.y - start.y).toDouble()) >= 12.0) {
+            val isClosed = activeShapeKind == ShapeKind.RECTANGLE ||
+                activeShapeKind == ShapeKind.OVAL ||
+                activeShapeKind == ShapeKind.TRIANGLE
             val shape = ShapeElement(
                 kind = activeShapeKind,
                 startX = start.x,
@@ -1213,7 +1225,9 @@ class InkCanvasView(context: Context) : View(context) {
                 endY = wp.y,
                 colorArgb = activeColorArgb,
                 strokeWidth = activeStrokeWidth,
-                opacity = activeOpacity
+                opacity = activeOpacity,
+                filled = shapeFillEnabled && isClosed,
+                fillAlpha = 0.11f
             )
             val updated = currentPage.copy(shapes = currentPage.shapes + shape)
             currentPage = updated

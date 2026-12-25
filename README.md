@@ -4,7 +4,15 @@ Aplicación nativa de Android (**Kotlin + Jetpack Compose + Hardware-Accelerated
 
 ## Descargar APK
 
-- **[Descargar InkNotes-Tablet.apk (v1.3.0)](https://github.com/CODJean/InkNotes-Tablet/releases/download/v1.3.0/InkNotes-Tablet.apk)**
+- **[Descargar InkNotes-Tablet.apk (v1.3.1)](https://github.com/CODJean/InkNotes-Tablet/releases/download/v1.3.1/InkNotes-Tablet.apk)**
+
+## Novedades en `v1.3.1`
+
+- **Tamaño mínimo de trazo de `0.5 pt`**: disponible en el deslizador, chips rápidos (`0.5, 1, 2, 3.5, 5, 8.5, 14`), vista previa en vivo, indicador del dock (`0.5pt · 100%`), motor de tinta (`InkCanvasView`) y renderizador (`PaperRenderer`).
+- **Relleno suave translúcido en rectángulos y figuras cerradas**:
+  - Al trazar un rectángulo, óvalo o triángulo (con *Mantener → Figura* o desde *Formas*), se aplica un fondo de baja opacidad (`~11%`) del mismo color del borde para resaltar fórmulas y texto escrito.
+  - El relleno se renderiza **debajo** de la escritura y cajas de texto, mientras que el borde con esquinas rectas nítidas (`MITER` / `SQUARE`) se dibuja **por encima** para lograr un contraste limpio.
+  - Interruptor **"Relleno suave"** (activado por defecto) en el menú *Formas* y en *`✨ Ayuda`*.
 
 ## Novedades en `v1.3.0`
 

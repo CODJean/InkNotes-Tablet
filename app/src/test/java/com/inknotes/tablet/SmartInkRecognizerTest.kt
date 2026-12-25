@@ -187,12 +187,128 @@ class SmartInkRecognizerTest {
         )
         assertEquals(setOf("word"), high)
 
-        // Slow gesture (> 2.2 s) is never a scribble in strict mode
+        // Slow gesture (> 3.2 s) is never a scribble in strict mode
         val slow = (0..18).map { i ->
             StrokePoint(x = if (i % 2 == 0) 95f else 265f, y = 185f + i * 2f, timestampDeltaMs = i * 300)
         }
         assertTrue(
             SmartInkRecognizer.detectScribbleEraseTargets(slow, listOf(target)).isEmpty()
+        )
+    }
+
+    @Test
+    fun cursiveTallHolaNeverTriggersScribbleEraseAcrossAllSensitivities() {
+        val existingNearby = InkStroke(
+            id = "prev_hola",
+            tool = PenTool.FOUNTAIN_PEN,
+            baseWidth = 3f,
+            points = polyline(100f to 210f, 160f to 210f, 160f to 160f)
+        )
+        // Tall single-stroke cursive "hola" (height > width: x in [105, 162], y in [100, 220])
+        val cursiveHola = polyline(
+            // tall 'h' ascender loop
+            108f to 215f, 108f to 105f, 118f to 100f, 122f to 112f, 110f to 215f,
+            // arch of 'h'
+            116f to 180f, 126f to 180f, 126f to 215f,
+            // 'o' loop
+            132f to 215f, 138f to 185f, 132f to 185f, 132f to 215f,
+            // tall 'l' loop
+            142f to 215f, 144f to 102f, 152f to 100f, 146f to 215f,
+            // 'a' finish
+            154f to 215f, 162f to 188f, 154f to 188f, 160f to 218f,
+            stepsPerSegment = 4
+        )
+        ScribbleSensitivity.entries.forEach { level ->
+            val hits = SmartInkRecognizer.detectScribbleEraseTargets(
+                scribblePoints = cursiveHola,
+                existingStrokes = listOf(existingNearby),
+                sensitivity = level
+            )
+            assertTrue("Cursive tall 'hola' must NOT erase nearby strokes ($level)", hits.isEmpty())
+        }
+    }
+
+    @Test
+    fun diagonalWristScribbleErasesWordInDefaultSensitivity() {
+        val targetWord = InkStroke(
+            id = "hola_word",
+            tool = PenTool.FOUNTAIN_PEN,
+            baseWidth = 3f,
+            points = polyline(100f to 200f, 220f to 200f)
+        )
+        // Diagonal right-handed wrist scrub moving left-to-right across the word (7 passes)
+        val diagScribble = polyline(
+            90f to 160f, 145f to 240f,
+            105f to 160f, 165f to 240f,
+            125f to 160f, 185f to 240f,
+            145f to 160f, 205f to 240f,
+            165f to 160f, 225f to 240f,
+            stepsPerSegment = 5
+        )
+        val hits = SmartInkRecognizer.detectScribbleEraseTargets(
+            scribblePoints = diagScribble,
+            existingStrokes = listOf(targetWord),
+            sensitivity = ScribbleSensitivity.LOW
+        )
+        assertEquals(setOf("hola_word"), hits)
+    }
+
+    @Test
+    fun horizontalLoopingScribbleErasesAndClosedRectOrLoopsDoNot() {
+        val targetWord = InkStroke(
+            id = "hola_word",
+            tool = PenTool.FOUNTAIN_PEN,
+            baseWidth = 3f,
+            points = polyline(100f to 200f, 240f to 200f)
+        )
+        val hlWord = InkStroke(
+            id = "hl_word",
+            tool = PenTool.HIGHLIGHTER,
+            baseWidth = 24f,
+            isHighlighter = true,
+            points = polyline(100f to 200f, 240f to 200f)
+        )
+        val horizScribble = polyline(
+            95f to 190f, 245f to 194f,
+            95f to 199f, 245f to 203f,
+            95f to 207f, 245f to 211f,
+            stepsPerSegment = 6
+        )
+        assertEquals(
+            setOf("hola_word", "hl_word"),
+            SmartInkRecognizer.detectScribbleEraseTargets(
+                horizScribble, listOf(targetWord, hlWord), sensitivity = ScribbleSensitivity.LOW
+            )
+        )
+        assertEquals(
+            setOf("hl_word"),
+            SmartInkRecognizer.detectScribbleEraseTargets(
+                horizScribble, listOf(targetWord, hlWord),
+                eraseHighlighterOnly = true, sensitivity = ScribbleSensitivity.LOW
+            )
+        )
+
+        // Freehand closed rectangle around word must NOT erase it
+        val closedRect = polyline(
+            85f to 170f, 255f to 170f, 255f to 230f, 85f to 230f, 85f to 170f,
+            stepsPerSegment = 6
+        )
+        assertTrue(
+            SmartInkRecognizer.detectScribbleEraseTargets(
+                closedRect, listOf(targetWord), sensitivity = ScribbleSensitivity.HIGH
+            ).isEmpty()
+        )
+
+        // 2-loop cursive flourish ("ee") must NOT erase it
+        val twoLoops = polyline(
+            100f to 215f, 130f to 175f, 120f to 175f, 115f to 215f,
+            165f to 215f, 195f to 175f, 185f to 175f, 180f to 215f,
+            stepsPerSegment = 4
+        )
+        assertTrue(
+            SmartInkRecognizer.detectScribbleEraseTargets(
+                twoLoops, listOf(targetWord), sensitivity = ScribbleSensitivity.HIGH
+            ).isEmpty()
         )
     }
 

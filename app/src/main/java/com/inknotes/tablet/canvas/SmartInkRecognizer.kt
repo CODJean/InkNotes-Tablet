@@ -397,21 +397,19 @@ object SmartInkRecognizer {
     )
 
     private fun paramsFor(sensitivity: ScribbleSensitivity): ScribbleParams = when (sensitivity) {
-        // Strict default: >= 6 long passes, dense, and the scribble must sit ON TOP of the ink
-        ScribbleSensitivity.LOW -> ScribbleParams(5, 0.60f, 4.0f, 3, 0.50f, 2200, 6f)
-        ScribbleSensitivity.MEDIUM -> ScribbleParams(4, 0.50f, 3.3f, 3, 0.40f, 2800, 7f)
-        ScribbleSensitivity.HIGH -> ScribbleParams(3, 0.40f, 2.8f, 2, 0.30f, 3500, 8f)
+        // Strict default: >= 5 dense back-and-forth passes sitting ON TOP of the ink
+        ScribbleSensitivity.LOW -> ScribbleParams(4, 0.40f, 3.3f, 3, 0.42f, 3200, 5f)
+        ScribbleSensitivity.MEDIUM -> ScribbleParams(3, 0.36f, 2.85f, 3, 0.35f, 3800, 6.5f)
+        ScribbleSensitivity.HIGH -> ScribbleParams(3, 0.32f, 2.5f, 2, 0.28f, 4500, 8f)
     }
 
     /**
-     * Scribble-to-erase detector with strong anti-false-positive guards so normal handwriting
-     * (m, n, w, v, M, W, cursive words written next to existing letters) is never treated as a
-     * scribble:
-     * 1. Many long back-and-forth passes along the dominant axis (each >= `minSweepRatio` of span).
-     * 2. High ink density inside a compact box + quick gesture duration.
-     * 3. The scribble must truly COVER the target stroke: several distinct passes must cross or
-     *    touch it (tight distance) and most of the stroke length must lie inside the scribble box.
-     *    Writing next to old letters therefore never erases them.
+     * Multi-angle directional-backtracking scribble-to-erase detector:
+     * - Rejects cursive handwriting (like tall `"hola"` where `height > width` or one-way
+     *   left-to-right loops) by requiring bidirectional X backtracking (Mode A), a skinny
+     *   pure vertical scrub (Mode B), or an extreme sharp-V sawtooth (Mode C).
+     * - Detects real horizontal AND diagonal right-handed wrist scribbles across 8 angles.
+     * - Requires dense self-overlapping passes truly covering the target stroke.
      */
     fun detectScribbleEraseTargets(
         scribblePoints: List<StrokePoint>,
@@ -419,7 +417,7 @@ object SmartInkRecognizer {
         eraseHighlighterOnly: Boolean = false,
         sensitivity: ScribbleSensitivity = ScribbleSensitivity.LOW
     ): Set<String> {
-        if (scribblePoints.size < 12 || existingStrokes.isEmpty()) return emptySet()
+        if (scribblePoints.size < 14 || existingStrokes.isEmpty()) return emptySet()
         val params = paramsFor(sensitivity)
 
         // Quick gesture only (slow cursive phrases are never scribbles)
@@ -433,26 +431,188 @@ object SmartInkRecognizer {
         val w = (maxX - minX).coerceAtLeast(1f)
         val h = (maxY - minY).coerceAtLeast(1f)
         val diag = hypot(w.toDouble(), h.toDouble()).toFloat()
-        if (diag < 28f) return emptySet()
+        if (diag < 26f) return emptySet()
 
         val totalLen = polylineLength(scribblePoints)
-        // Scribbles pack a lot of ink length inside a compact bounding box
-        if (totalLen / diag < params.minDensity) return emptySet()
+        val density = totalLen / diag
+        if (totalLen < 105f || density < params.minDensity) return emptySet()
 
-        // Count long back-and-forth sweeps along the dominant axis and remember turning points
-        val useX = w >= h
-        val span = if (useX) w else h
-        val minSweep = span * params.minSweepRatio
+        // Directional travel & backtracking ratios (separates left-to-right cursive from scrubbing!)
+        var posDx = 0f
+        var negDx = 0f
+        var posDy = 0f
+        var negDy = 0f
+        for (i in 1 until scribblePoints.size) {
+            val dx = scribblePoints[i].x - scribblePoints[i - 1].x
+            val dy = scribblePoints[i].y - scribblePoints[i - 1].y
+            if (dx > 0f) posDx += dx else negDx -= dx
+            if (dy > 0f) posDy += dy else negDy -= dy
+        }
+        val totalAbsDx = posDx + negDx
+        val totalAbsDy = posDy + negDy
+        val xBacktrackRatio = if (totalAbsDx > 1f) min(posDx, negDx) / totalAbsDx else 0f
+        val yBacktrackRatio = if (totalAbsDy > 1f) min(posDy, negDy) / totalAbsDy else 0f
+
+        val sweeps: List<List<StrokePoint>>
+        var requiredSweepHits = params.minSweepHits
+
+        if (xBacktrackRatio >= 0.24f) {
+            // Mode A — Horizontal / Diagonal Bidirectional Scrub across 8 projection angles
+            val angles = listOf(0.0, 22.5, 45.0, 67.5, 90.0, 112.5, 135.0, 157.5)
+            var bestSweeps: List<List<StrokePoint>> = emptyList()
+            for (angle in angles) {
+                val candidate = extractProjectedSweeps(
+                    scribblePoints,
+                    angleDeg = angle,
+                    minSweepRatio = params.minSweepRatio,
+                    minAbsSweep = 16f
+                ).sweeps
+                if (candidate.size > bestSweeps.size) bestSweeps = candidate
+            }
+            if (bestSweeps.size - 1 < params.minReversals) return emptySet()
+
+            // Require non-hollow self-retracing so closed rectangles/ovals/2-loop flourishes never trigger
+            val overlapTol = max(18f, diag * 0.15f)
+            var nonAdjacentOverlaps = 0
+            for (a in bestSweeps.indices) {
+                for (b in a + 2 until bestSweeps.size) {
+                    if (polylinesWithin(bestSweeps[a], bestSweeps[b], overlapTol)) {
+                        nonAdjacentOverlaps++
+                        if (nonAdjacentOverlaps >= 2) break
+                    }
+                }
+                if (nonAdjacentOverlaps >= 2) break
+            }
+            if (nonAdjacentOverlaps < 2) return emptySet()
+            sweeps = bestSweeps
+        } else if (w <= 0.35f * h && yBacktrackRatio >= 0.36f) {
+            // Mode B — Skinny Pure Vertical Scrub
+            if (density < max(3.8f, params.minDensity)) return emptySet()
+            val res = extractProjectedSweeps(
+                scribblePoints,
+                angleDeg = 90.0,
+                minSweepRatio = 0.56f,
+                minAbsSweep = 18f
+            )
+            if (res.sweeps.size - 1 < max(4, params.minReversals)) return emptySet()
+            sweeps = res.sweeps
+        } else {
+            // Mode C — Extreme One-Way Sawtooth Scratch (rejects cursive "hola", "minimum", "mama")
+            if (density < 4.5f) return emptySet()
+            val res = extractProjectedSweeps(
+                scribblePoints,
+                angleDeg = 90.0,
+                minSweepRatio = 0.58f,
+                minAbsSweep = 20f
+            )
+            if (res.sweeps.size - 1 < 6) return emptySet()
+            if (res.turnIndices.isEmpty()) return emptySet()
+            var sharpTurns = 0
+            for (tIdx in res.turnIndices) {
+                val center = scribblePoints[tIdx]
+                var bIdx = tIdx
+                while (bIdx > 0 && dist(scribblePoints[bIdx].x, scribblePoints[bIdx].y, center.x, center.y) < 12f) {
+                    bIdx--
+                }
+                var aIdx = tIdx
+                while (aIdx < scribblePoints.lastIndex && dist(scribblePoints[aIdx].x, scribblePoints[aIdx].y, center.x, center.y) < 12f) {
+                    aIdx++
+                }
+                val bPt = scribblePoints[bIdx]
+                val aPt = scribblePoints[aIdx]
+                if (turnAngleDeg(bPt.x, bPt.y, center.x, center.y, aPt.x, aPt.y) >= 130.0) {
+                    sharpTurns++
+                }
+            }
+            if (sharpTurns.toFloat() / res.turnIndices.size < 0.70f) return emptySet()
+            sweeps = res.sweeps
+            requiredSweepHits = 4
+        }
+
+        // Check REAL coverage of existing strokes (never delete neighbours or on blank paper!)
+        val hitIds = mutableSetOf<String>()
+        for (stroke in existingStrokes) {
+            if (stroke.points.isEmpty()) continue
+            val isHl = stroke.isHighlighter || stroke.tool == PenTool.HIGHLIGHTER
+            if (eraseHighlighterOnly && !isHl) continue
+
+            val touchDist = params.hitPadding + stroke.baseWidth * 0.5f
+            val sMinX = stroke.points.minOf { it.x }
+            val sMaxX = stroke.points.maxOf { it.x }
+            val sMinY = stroke.points.minOf { it.y }
+            val sMaxY = stroke.points.maxOf { it.y }
+            // Fast reject: bounding boxes don't even overlap
+            if (sMaxX < minX - touchDist || sMinX > maxX + touchDist ||
+                sMaxY < minY - touchDist || sMinY > maxY + touchDist
+            ) continue
+
+            // Most of the stroke length must lie inside the scribbled area itself
+            val boxPad = stroke.baseWidth * 0.5f + 4f
+            val coverage = coverageInsideBox(
+                stroke.points,
+                minX - boxPad, minY - boxPad, maxX + boxPad, maxY + boxPad
+            )
+            if (coverage < params.minCoverage) continue
+
+            // Several distinct passes must cross or touch the stroke
+            var sweepHits = 0
+            for (sweep in sweeps) {
+                if (polylinesWithin(sweep, stroke.points, touchDist)) {
+                    sweepHits++
+                    if (sweepHits >= requiredSweepHits) break
+                }
+            }
+            if (sweepHits >= requiredSweepHits) hitIds.add(stroke.id)
+        }
+        return hitIds
+    }
+
+    private data class SweepExtraction(
+        val sweeps: List<List<StrokePoint>>,
+        val turnIndices: List<Int>
+    )
+
+    private fun extractProjectedSweeps(
+        points: List<StrokePoint>,
+        angleDeg: Double,
+        minSweepRatio: Float,
+        minAbsSweep: Float
+    ): SweepExtraction {
+        val rad = Math.toRadians(angleDeg)
+        val ux = cos(rad).toFloat()
+        val uy = sin(rad).toFloat()
+        val proj = FloatArray(points.size) { i -> points[i].x * ux + points[i].y * uy }
+        var pMin = proj[0]
+        var pMax = proj[0]
+        for (v in proj) {
+            if (v < pMin) pMin = v
+            if (v > pMax) pMax = v
+        }
+        val axisSpan = (pMax - pMin).coerceAtLeast(1f)
+        val minSweep = max(minAbsSweep, axisSpan * minSweepRatio)
+
         var dir = 0
-        var lastExtreme = if (useX) scribblePoints.first().x else scribblePoints.first().y
+        var minVal = proj[0]
+        var minIdx = 0
+        var maxVal = proj[0]
+        var maxIdx = 0
+        var lastExtreme = proj[0]
         var lastExtremeIdx = 0
         val turnIndices = mutableListOf<Int>()
-        for (i in 1 until scribblePoints.size) {
-            val v = if (useX) scribblePoints[i].x else scribblePoints[i].y
-            val delta = v - lastExtreme
+
+        for (i in 1 until proj.size) {
+            val v = proj[i]
             if (dir == 0) {
-                if (abs(delta) >= minSweep) {
-                    dir = if (delta > 0f) 1 else -1
+                if (v < minVal) { minVal = v; minIdx = i }
+                if (v > maxVal) { maxVal = v; maxIdx = i }
+                if (v - minVal >= minSweep) {
+                    if (minIdx > 0) turnIndices.add(minIdx)
+                    dir = 1
+                    lastExtreme = v
+                    lastExtremeIdx = i
+                } else if (maxVal - v >= minSweep) {
+                    if (maxIdx > 0) turnIndices.add(maxIdx)
+                    dir = -1
                     lastExtreme = v
                     lastExtremeIdx = i
                 }
@@ -478,57 +638,19 @@ object SmartInkRecognizer {
                 }
             }
         }
-        if (turnIndices.size < params.minReversals) return emptySet()
 
-        // Split the scribble into its individual passes (sweeps)
         val boundaries = buildList {
             add(0)
             addAll(turnIndices)
-            add(scribblePoints.lastIndex)
+            add(points.lastIndex)
         }.distinct().sorted()
         val sweeps = mutableListOf<List<StrokePoint>>()
         for (b in 0 until boundaries.lastIndex) {
             val from = boundaries[b]
             val to = boundaries[b + 1]
-            if (to > from) sweeps.add(scribblePoints.subList(from, to + 1))
+            if (to > from) sweeps.add(points.subList(from, to + 1))
         }
-
-        // Check REAL coverage of existing strokes (never delete neighbours or on blank paper!)
-        val hitIds = mutableSetOf<String>()
-        for (stroke in existingStrokes) {
-            if (stroke.points.isEmpty()) continue
-            val isHl = stroke.isHighlighter || stroke.tool == PenTool.HIGHLIGHTER
-            if (eraseHighlighterOnly && !isHl) continue
-
-            val touchDist = params.hitPadding + stroke.baseWidth * 0.5f
-            val sMinX = stroke.points.minOf { it.x }
-            val sMaxX = stroke.points.maxOf { it.x }
-            val sMinY = stroke.points.minOf { it.y }
-            val sMaxY = stroke.points.maxOf { it.y }
-            // Fast reject: bounding boxes don't even overlap
-            if (sMaxX < minX - touchDist || sMinX > maxX + touchDist ||
-                sMaxY < minY - touchDist || sMinY > maxY + touchDist
-            ) continue
-
-            // Most of the stroke length must lie inside the scribbled area itself (tight box)
-            val boxPad = stroke.baseWidth * 0.5f + 2f
-            val coverage = coverageInsideBox(
-                stroke.points,
-                minX - boxPad, minY - boxPad, maxX + boxPad, maxY + boxPad
-            )
-            if (coverage < params.minCoverage) continue
-
-            // Several distinct passes must cross or touch the stroke
-            var sweepHits = 0
-            for (sweep in sweeps) {
-                if (polylinesWithin(sweep, stroke.points, touchDist)) {
-                    sweepHits++
-                    if (sweepHits >= params.minSweepHits) break
-                }
-            }
-            if (sweepHits >= params.minSweepHits) hitIds.add(stroke.id)
-        }
-        return hitIds
+        return SweepExtraction(sweeps, turnIndices)
     }
 
     private fun coverageInsideBox(

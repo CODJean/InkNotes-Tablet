@@ -4,7 +4,20 @@ Aplicación nativa de Android (**Kotlin + Jetpack Compose + Hardware-Accelerated
 
 ## Descargar APK
 
-- **[Descargar InkNotes-Tablet.apk (v1.3.2)](https://github.com/CODJean/InkNotes-Tablet/releases/download/v1.3.2/InkNotes-Tablet.apk)**
+- **[Descargar InkNotes-Tablet.apk (v1.3.3)](https://github.com/CODJean/InkNotes-Tablet/releases/download/v1.3.3/InkNotes-Tablet.apk)**
+
+## Novedades en `v1.3.3`
+
+- **Corrección definitiva de la tinta que desaparecía al hacer zoom o desplazar la página**:
+  - Se eliminó el bloqueo de `dryCache` en `InkCanvasView`: ahora el estado `isViewportTransforming` se libera al soltar el gesto o al terminar cada trazo/forma/borrado, evitando que los trazos hechos con zoom distinto de `100%` desaparezcan hasta cambiar de página.
+  - Umbral de estabilidad de *Mantener → Figura* adaptado a la densidad de pantalla (`dp`) para evitar reinicios por micro-temblor en tablets de alta resolución.
+- **Nuevo detector multiángulo de garabatos (*Tachar para borrar*)**:
+  - Rechaza escritura cursiva alta (como `"hola"` en un solo trazo con altura > ancho), rectángulos cerrados y lazos dobles (`"ee"`) en todas las sensibilidades.
+  - Detecta correctamente tachones horizontales y **diagonales** de muñeca en 8 ángulos (`0°–157.5°`).
+- **Correcciones visuales detectadas en la grabación**:
+  - Encabezado de **"Guía de InkNotes"** ajustado dentro de la franja superior de la plantilla Cornell (con migración automática que conserva tus trazos).
+  - Avisos inferiores (*Snackbar*) centrados y elevados por encima de `< Página X / Y >`.
+  - Mejor borde de contraste en botones/muestras de color oscuro dentro de los temas oscuros (*Estudio Grafito* y *Noche OLED*).
 
 ## Novedades en `v1.3.2`
 

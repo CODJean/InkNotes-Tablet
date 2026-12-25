@@ -709,13 +709,22 @@ fun NotebookEditorScreen(
 
                             // Favorite Brush Presets (Samsung Notes quick-switch!)
                             presets.take(3).forEach { preset ->
+                                val isDarkPreset = isDarkColorArgb(preset.colorArgb)
                                 Box(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
                                         .size(30.dp)
                                         .clip(CircleShape)
-                                        .background(Color(preset.colorArgb).copy(alpha = 0.16f))
-                                        .border(1.dp, Color(preset.colorArgb).copy(alpha = 0.7f), CircleShape)
+                                        .background(
+                                            if (isDarkPreset) palette.textSecondary.copy(alpha = 0.22f)
+                                            else Color(preset.colorArgb).copy(alpha = 0.16f)
+                                        )
+                                        .border(
+                                            1.dp,
+                                            if (isDarkPreset) palette.textSecondary.copy(alpha = 0.55f)
+                                            else Color(preset.colorArgb).copy(alpha = 0.7f),
+                                            CircleShape
+                                        )
                                         .clickable { onApplyPreset(preset) }
                                 ) {
                                     Icon(
@@ -732,6 +741,11 @@ fun NotebookEditorScreen(
                             // Color Swatches + '+' Custom Color Creator
                             allSwatches.take(8).forEach { argb ->
                                 val selected = state.activeColorArgb == argb
+                                val borderColor = when {
+                                    selected -> palette.primaryAccent
+                                    isDarkColorArgb(argb) -> palette.textSecondary.copy(alpha = 0.55f)
+                                    else -> Color.Black.copy(alpha = 0.2f)
+                                }
                                 Box(
                                     modifier = Modifier
                                         .size(if (selected) 26.dp else 22.dp)
@@ -739,7 +753,7 @@ fun NotebookEditorScreen(
                                         .background(Color(argb))
                                         .border(
                                             width = if (selected) 2.5.dp else 1.dp,
-                                            color = if (selected) palette.primaryAccent else Color.Black.copy(alpha = 0.2f),
+                                            color = borderColor,
                                             shape = CircleShape
                                         )
                                         .clickable { onSelectColor(argb) }
@@ -920,6 +934,13 @@ fun NotebookEditorScreen(
             onDismiss = { showSmartAssist = false }
         )
     }
+}
+
+private fun isDarkColorArgb(argb: Long): Boolean {
+    val r = ((argb shr 16) and 0xFF) / 255.0
+    val g = ((argb shr 8) and 0xFF) / 255.0
+    val b = (argb and 0xFF) / 255.0
+    return (0.299 * r + 0.587 * g + 0.114 * b) < 0.22
 }
 
 @Composable

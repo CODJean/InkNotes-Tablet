@@ -106,6 +106,7 @@ class NotebookRepository(
     suspend fun ensureSeeded(): LibraryIndex = withContext(Dispatchers.IO) {
         val current = loadLibraryIndex()
         if (current.notebooks.isNotEmpty() || current.folders.isNotEmpty()) {
+            migrateLegacyWelcomeHeaderIfNeeded(current)
             return@withContext current
         }
         val studyFolder = FolderItem(name = "Universidad", colorHex = 0xFF2563EB)
@@ -116,6 +117,33 @@ class NotebookRepository(
         )
         saveLibraryIndexInternal(updated)
         updated
+    }
+
+    private suspend fun migrateLegacyWelcomeHeaderIfNeeded(index: LibraryIndex) {
+        index.notebooks.filter { it.title == "Guía de InkNotes" }.forEach { meta ->
+            val pages = loadPages(meta.id)
+            val page1 = pages.firstOrNull() ?: return@forEach
+            var changed = false
+            val newTextBoxes = page1.textBoxes.map { tb ->
+                if (tb.y == 95f && tb.text.startsWith("Bienvenido a InkNotes")) {
+                    changed = true
+                    tb.copy(x = 56f, y = 44f, width = 880f, fontSizeSp = 24f)
+                } else tb
+            }
+            val newStrokes = page1.strokes.map { st ->
+                if (st.isHighlighter && st.points.isNotEmpty() && st.points.all { it.y == 122f }) {
+                    changed = true
+                    st.copy(
+                        points = st.points.mapIndexed { idx, pt ->
+                            pt.copy(x = 52f + idx * 28f, y = 68f)
+                        }
+                    )
+                } else st
+            }
+            if (changed) {
+                writePageInternal(meta.id, page1.copy(textBoxes = newTextBoxes, strokes = newStrokes))
+            }
+        }
     }
 
     private fun createWelcomeNotebookInternal(folderId: String): NotebookMeta {
@@ -129,11 +157,11 @@ class NotebookRepository(
             height = PageOrientation.PORTRAIT.heightUnits,
             textBoxes = listOf(
                 TextBoxElement(
-                    x = 300f,
-                    y = 95f,
-                    width = 620f,
+                    x = 56f,
+                    y = 44f,
+                    width = 880f,
                     text = "Bienvenido a InkNotes\nTu cuaderno inteligente estilo GoodNotes para tablet",
-                    fontSizeSp = 28f,
+                    fontSizeSp = 24f,
                     colorArgb = 0xFF1E3A8A
                 ),
                 TextBoxElement(
@@ -165,8 +193,8 @@ class NotebookRepository(
                     isHighlighter = true,
                     points = (0..12).map { i ->
                         StrokePoint(
-                            x = 296f + i * 32f,
-                            y = 122f,
+                            x = 52f + i * 28f,
+                            y = 68f,
                             pressure = 0.7f
                         )
                     }

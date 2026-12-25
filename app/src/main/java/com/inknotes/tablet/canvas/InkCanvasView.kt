@@ -102,6 +102,7 @@ class InkCanvasView(context: Context) : View(context) {
     // Offscreen viewport-sized dry-ink bitmap cache (never grows past screen size!)
     private var dryCacheBitmap: Bitmap? = null
     private var dryCacheDirty: Boolean = true
+    private var isViewportTransforming: Boolean = false
     private var cachedScale: Float = 1f
     private var cachedPanX: Float = 0f
     private var cachedPanY: Float = 0f
@@ -191,6 +192,7 @@ class InkCanvasView(context: Context) : View(context) {
     // Gesture & settle timers
     private val uiHandler = Handler(Looper.getMainLooper())
     private val settleRunnable = Runnable {
+        isViewportTransforming = false
         dryCacheDirty = true
         invalidate()
         notifyViewportSettled()
@@ -262,6 +264,7 @@ class InkCanvasView(context: Context) : View(context) {
                 canvasScale = res.scale
                 panX = clampedPan.first
                 panY = clampedPan.second
+                isViewportTransforming = true
                 emitZoomChanged()
                 scheduleSettle()
                 invalidate()
@@ -315,6 +318,7 @@ class InkCanvasView(context: Context) : View(context) {
         }
         lastAppliedSyncGeneration = syncGeneration
         currentPage = page
+        isViewportTransforming = false
         if (resetView || pageChanged) {
             cancelActiveStroke()
             focusedPhotoId = null
@@ -412,6 +416,7 @@ class InkCanvasView(context: Context) : View(context) {
         )
         panX = clampedPan.first
         panY = clampedPan.second
+        isViewportTransforming = true
         emitZoomChanged()
         scheduleSettle(60L)
         invalidate()
@@ -423,6 +428,7 @@ class InkCanvasView(context: Context) : View(context) {
         canvasScale = ZoomController.DEFAULT_ZOOM_SCALE
         panX = 0f
         panY = 0f
+        isViewportTransforming = false
         dryCacheDirty = true
         emitZoomChanged()
         scheduleSettle(60L)
@@ -456,6 +462,7 @@ class InkCanvasView(context: Context) : View(context) {
         canvasScale = ZoomController.clampZoomScale(centered.scale, baseReferenceScale)
         panX = centered.panX
         panY = centered.panY
+        isViewportTransforming = false
         dryCacheDirty = true
         emitZoomChanged()
         scheduleSettle(60L)
@@ -473,6 +480,7 @@ class InkCanvasView(context: Context) : View(context) {
         selectedIds.clear()
         listener?.onSelectionChanged(0)
         currentPage = updated
+        isViewportTransforming = false
         dryCacheDirty = true
         listener?.onPageMutated(updated, pushUndo = true)
         invalidate()
@@ -610,17 +618,16 @@ class InkCanvasView(context: Context) : View(context) {
         super.onDraw(canvas)
         if (width <= 0 || height <= 0) return
 
-        val isTransforming = abs(canvasScale - cachedScale) > 0.001f ||
-            abs(panX - cachedPanX) > 0.5f ||
-            abs(panY - cachedPanY) > 0.5f
-
-        if (dryCacheDirty && !isTransforming) {
+        if ((dryCacheDirty || dryCacheBitmap == null) && !isViewportTransforming) {
             rebuildDryCache()
         }
 
         val cache = dryCacheBitmap
         if (cache != null && !cache.isRecycled) {
-            if (!isTransforming) {
+            val cacheMatchesViewport = abs(canvasScale - cachedScale) <= 0.001f &&
+                abs(panX - cachedPanX) <= 0.5f &&
+                abs(panY - cachedPanY) <= 0.5f
+            if (cacheMatchesViewport) {
                 canvas.drawBitmap(cache, 0f, 0f, null)
             } else {
                 canvas.drawColor(deskBackgroundColor)
@@ -868,6 +875,7 @@ class InkCanvasView(context: Context) : View(context) {
             panY = clamped.second
             lastTouchX = midX
             lastTouchY = midY
+            isViewportTransforming = true
             scheduleSettle()
             invalidate()
             return true
@@ -1041,10 +1049,11 @@ class InkCanvasView(context: Context) : View(context) {
         lastLiveWorldPoint = stabilized
         activePoints.add(stabilized)
 
-        // Reset Hold-to-Shape countdown while the tip moves > 10px from anchor
+        // Reset Hold-to-Shape countdown while the tip moves beyond density-aware jitter threshold
         if (holdToShapeEnabled && drawingToolInFlight != PenTool.HIGHLIGHTER) {
+            val holdJitterPx = max(16f, 8f * resources.displayMetrics.density)
             val movedFromAnchor = hypot((sx - holdAnchorScreenX).toDouble(), (sy - holdAnchorScreenY).toDouble()).toFloat()
-            if (movedFromAnchor > 10f) {
+            if (movedFromAnchor > holdJitterPx) {
                 holdAnchorScreenX = sx
                 holdAnchorScreenY = sy
                 uiHandler.removeCallbacks(holdToShapeRunnable)
@@ -1063,6 +1072,7 @@ class InkCanvasView(context: Context) : View(context) {
         if (snappedShape != null) {
             val updated = currentPage.copy(shapes = currentPage.shapes + snappedShape)
             currentPage = updated
+            isViewportTransforming = false
             dryCacheDirty = true
             listener?.onPageMutated(updated, pushUndo = true)
             isDrawingStroke = false
@@ -1095,6 +1105,7 @@ class InkCanvasView(context: Context) : View(context) {
                     strokes = currentPage.strokes.filterNot { hitIds.contains(it.id) }
                 )
                 currentPage = updated
+                isViewportTransforming = false
                 dryCacheDirty = true
                 performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                 listener?.onSmartActionFeedback("Borrado con tachón (${hitIds.size} trazo(s)) · usa Deshacer si fue un error")
@@ -1121,7 +1132,8 @@ class InkCanvasView(context: Context) : View(context) {
         )
         val updated = currentPage.copy(strokes = currentPage.strokes + stroke)
         currentPage = updated
-        // Always mark dry cache dirty so it redraws cleanly on this exact frame!
+        // Always clear transform flag and mark dry cache dirty so ink stays visible immediately!
+        isViewportTransforming = false
         dryCacheDirty = true
         listener?.onPageMutated(updated, pushUndo = true)
         invalidate()
@@ -1202,6 +1214,7 @@ class InkCanvasView(context: Context) : View(context) {
         if (changed) {
             val updated = currentPage.copy(strokes = newStrokes, shapes = newShapes)
             currentPage = updated
+            isViewportTransforming = false
             dryCacheDirty = true
             listener?.onPageMutated(updated, pushUndo = !eraserPushedUndo)
             eraserPushedUndo = true
@@ -1236,6 +1249,7 @@ class InkCanvasView(context: Context) : View(context) {
             )
             val updated = currentPage.copy(shapes = currentPage.shapes + shape)
             currentPage = updated
+            isViewportTransforming = false
             dryCacheDirty = true
             listener?.onPageMutated(updated, pushUndo = true)
         }
@@ -1278,6 +1292,8 @@ class InkCanvasView(context: Context) : View(context) {
         val wp = screenToWorld(event.getX(idx), event.getY(idx))
         if (isDraggingSelection) {
             isDraggingSelection = false
+            isViewportTransforming = false
+            dryCacheDirty = true
             listener?.onPageMutated(currentPage, pushUndo = true)
         } else if (lassoPathPoints.size >= 3) {
             val minX = lassoPathPoints.minOf { it.x }
@@ -1302,6 +1318,7 @@ class InkCanvasView(context: Context) : View(context) {
                 if (RectF.intersects(bounds, r)) selectedIds.add(ph.id)
             }
             lassoPathPoints.clear()
+            isViewportTransforming = false
             dryCacheDirty = true
             listener?.onSelectionChanged(selectedIds.size)
         } else {
@@ -1385,6 +1402,7 @@ class InkCanvasView(context: Context) : View(context) {
                         panY = clamped.second
                         lastTouchX = x
                         lastTouchY = y
+                        isViewportTransforming = true
                         scheduleSettle()
                         invalidate()
                     }

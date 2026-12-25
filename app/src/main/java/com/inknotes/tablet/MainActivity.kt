@@ -1,0 +1,511 @@
+package com.inknotes.tablet
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.view.WindowManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.core.content.FileProvider
+import androidx.fragment.app.FragmentActivity
+import com.inknotes.tablet.canvas.InkCanvasView
+import com.inknotes.tablet.model.FolderItem
+import com.inknotes.tablet.model.PhotoElement
+import com.inknotes.tablet.model.TextBoxElement
+import com.inknotes.tablet.security.AppSecurityManager
+import com.inknotes.tablet.ui.AppViewModel
+import com.inknotes.tablet.ui.dialogs.AddPageDialog
+import com.inknotes.tablet.ui.dialogs.AiSummaryPanel
+import com.inknotes.tablet.ui.dialogs.AppLockOverlay
+import com.inknotes.tablet.ui.dialogs.CreateFolderDialog
+import com.inknotes.tablet.ui.dialogs.DriveSyncDialog
+import com.inknotes.tablet.ui.dialogs.NewNotebookDialog
+import com.inknotes.tablet.ui.dialogs.PageThumbnailsDialog
+import com.inknotes.tablet.ui.dialogs.PhotoActionDialog
+import com.inknotes.tablet.ui.dialogs.PinPromptDialog
+import com.inknotes.tablet.ui.dialogs.RegionCaptureResultDialog
+import com.inknotes.tablet.ui.dialogs.SecuritySettingsDialog
+import com.inknotes.tablet.ui.dialogs.SettingsDialog
+import com.inknotes.tablet.ui.dialogs.TextBoxEditDialog
+import com.inknotes.tablet.ui.editor.NotebookEditorScreen
+import com.inknotes.tablet.ui.library.LibraryScreen
+import com.inknotes.tablet.ui.theme.InkNotesTheme
+import kotlinx.coroutines.launch
+import java.io.File
+
+class MainActivity : FragmentActivity() {
+
+    private val viewModel: AppViewModel by viewModels()
+
+    override fun onStop() {
+        super.onStop()
+        viewModel.lockAppIfEnabled()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        if (intent?.action == Intent.ACTION_VIEW && intent.data != null) {
+            intent.data?.let { viewModel.importPdf(it) }
+        }
+
+        setContent {
+            InkNotesTheme {
+                val state by viewModel.uiState.collectAsState()
+                val snackbarHostState = remember { SnackbarHostState() }
+                val scope = rememberCoroutineScope()
+                val biometricReady = remember { AppSecurityManager.canUseBiometrics(this@MainActivity) }
+
+                // Apply or clear FLAG_SECURE dynamically according to Security Settings
+                LaunchedEffect(state.settings.blockScreenshots) {
+                    if (state.settings.blockScreenshots) {
+                        window.setFlags(
+                            WindowManager.LayoutParams.FLAG_SECURE,
+                            WindowManager.LayoutParams.FLAG_SECURE
+                        )
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    }
+                }
+
+                // Local dialog state
+                var showNewNotebookDialog by remember { mutableStateOf(false) }
+                var showCreateFolderDialog by remember { mutableStateOf(false) }
+                var showSettingsDialog by remember { mutableStateOf(false) }
+                var showSecurityDialog by remember { mutableStateOf(false) }
+                var showDriveSyncDialog by remember { mutableStateOf(false) }
+                var showThumbnailsDialog by remember { mutableStateOf(false) }
+                var showAddPageDialog by remember { mutableStateOf(false) }
+                var pendingTextBoxRequest by remember { mutableStateOf<Triple<Float, Float, TextBoxElement?>?>(null) }
+                var selectedPhotoForActions by remember { mutableStateOf<PhotoElement?>(null) }
+                var activeCanvasView by remember { mutableStateOf<InkCanvasView?>(null) }
+                var pendingCameraFile by remember { mutableStateOf<File?>(null) }
+                var pendingFolderToZip by remember { mutableStateOf<FolderItem?>(null) }
+                var pendingUnlockAction by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+
+                LaunchedEffect(state.toastMessage) {
+                    val msg = state.toastMessage
+                    if (!msg.isNullOrBlank()) {
+                        snackbarHostState.showSnackbar(msg)
+                        viewModel.consumeToast()
+                    }
+                }
+
+                val importPdfLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.OpenDocument()
+                ) { uri: Uri? ->
+                    if (uri != null) viewModel.importPdf(uri)
+                }
+
+                val importBundleLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.OpenDocument()
+                ) { uri: Uri? ->
+                    if (uri != null) viewModel.importBundleZip(uri)
+                }
+
+                val exportPdfLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.CreateDocument("application/pdf")
+                ) { uri: Uri? ->
+                    if (uri != null) {
+                        val os = contentResolver.openOutputStream(uri)
+                        if (os != null) {
+                            viewModel.exportActiveNotebookPdfToStream(os) { _, msg ->
+                                viewModel.showToast(msg)
+                            }
+                        }
+                    }
+                }
+
+                val exportFolderZipLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.CreateDocument("application/zip")
+                ) { uri: Uri? ->
+                    val folder = pendingFolderToZip
+                    pendingFolderToZip = null
+                    if (uri != null && folder != null) {
+                        val os = contentResolver.openOutputStream(uri)
+                        if (os != null) {
+                            viewModel.exportFolderAsPdfZipToStream(folder, os) { _, msg ->
+                                viewModel.showToast(msg)
+                            }
+                        }
+                    }
+                }
+
+                val linkDriveFolderLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.OpenDocumentTree()
+                ) { uri: Uri? ->
+                    if (uri != null) {
+                        runCatching {
+                            contentResolver.takePersistableUriPermission(
+                                uri,
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                            )
+                        }
+                        viewModel.onDriveFolderLinked(uri)
+                    }
+                }
+
+                val takePictureLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.TakePicture()
+                ) { success ->
+                    val file = pendingCameraFile
+                    if (success && file != null && file.exists()) {
+                        viewModel.insertPhotoFromFile(file)
+                    }
+                }
+
+                val pickPhotoLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.PickVisualMedia()
+                ) { uri: Uri? ->
+                    if (uri != null) viewModel.insertPhotoFromUri(uri)
+                }
+
+                fun launchCameraCapture() {
+                    runCatching {
+                        val camDir = File(cacheDir, "camera").apply { mkdirs() }
+                        val photoFile = File(camDir, "capture_${System.currentTimeMillis()}.jpg")
+                        pendingCameraFile = photoFile
+                        val uri = FileProvider.getUriForFile(
+                            this@MainActivity,
+                            "$packageName.fileprovider",
+                            photoFile
+                        )
+                        takePictureLauncher.launch(uri)
+                    }.onFailure {
+                        viewModel.showToast("No se pudo abrir la cámara: ${it.message}")
+                    }
+                }
+
+                fun shareActivePdf() {
+                    scope.launch {
+                        runCatching {
+                            val file = viewModel.exportActiveNotebookToShareFile() ?: return@launch
+                            val uri = FileProvider.getUriForFile(
+                                this@MainActivity,
+                                "$packageName.fileprovider",
+                                file
+                            )
+                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "application/pdf"
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            startActivity(Intent.createChooser(shareIntent, "Compartir apuntes en PDF"))
+                        }.onFailure {
+                            viewModel.showToast("Error al compartir PDF: ${it.message}")
+                        }
+                    }
+                }
+
+                fun shareFolderZip(folder: FolderItem) {
+                    scope.launch {
+                        runCatching {
+                            val file = viewModel.exportFolderToShareZipFile(folder)
+                            if (file == null) {
+                                viewModel.showToast("La carpeta \"${folder.name}\" está vacía.")
+                                return@launch
+                            }
+                            val uri = FileProvider.getUriForFile(
+                                this@MainActivity,
+                                "$packageName.fileprovider",
+                                file
+                            )
+                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "application/zip"
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            startActivity(Intent.createChooser(shareIntent, "Compartir ZIP de PDFs (${folder.name})"))
+                        }.onFailure {
+                            viewModel.showToast("Error al compartir ZIP: ${it.message}")
+                        }
+                    }
+                }
+
+                fun runProtectedIfLocked(isLocked: Boolean, title: String, action: () -> Unit) {
+                    if (isLocked && state.settings.hasPinConfigured) {
+                        pendingUnlockAction = title to action
+                    } else {
+                        action()
+                    }
+                }
+
+                if (state.isAppLocked) {
+                    AppLockOverlay(
+                        biometricAvailable = biometricReady && state.settings.biometricUnlockEnabled,
+                        onVerifyPin = viewModel::verifyPin,
+                        onTriggerBiometric = {
+                            AppSecurityManager.promptBiometricUnlock(
+                                activity = this@MainActivity,
+                                onSuccess = { viewModel.unlockApp() },
+                                onError = { msg -> viewModel.showToast(msg) }
+                            )
+                        },
+                        onUnlocked = { viewModel.unlockApp() }
+                    )
+                    return@InkNotesTheme
+                }
+
+                Scaffold(
+                    snackbarHost = { SnackbarHost(snackbarHostState) }
+                ) { innerPadding ->
+                    Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                        if (state.isInEditor && state.activeTab != null) {
+                            NotebookEditorScreen(
+                                state = state,
+                                photoProvider = { photo -> viewModel.loadPhotoBitmap(photo) },
+                                onBackToLibrary = viewModel::returnToLibrary,
+                                onSelectTab = viewModel::openNotebook,
+                                onCloseTab = viewModel::closeTab,
+                                onShowThumbnails = { showThumbnailsDialog = true },
+                                onShowAddPage = { showAddPageDialog = true },
+                                onPrevPage = { viewModel.goToPage((state.activeTab?.currentPageIndex ?: 0) - 1) },
+                                onNextPage = { viewModel.goToPage((state.activeTab?.currentPageIndex ?: 0) + 1) },
+                                onUndo = viewModel::undo,
+                                onRedo = viewModel::redo,
+                                onToggleHandwriting = viewModel::toggleHandwriting,
+                                onToggleStylusOnly = viewModel::toggleStylusOnly,
+                                onSelectTool = viewModel::selectTool,
+                                onSelectColor = viewModel::selectColor,
+                                onSelectStrokeWidth = viewModel::selectStrokeWidth,
+                                onSelectShapeKind = viewModel::selectShapeKind,
+                                onToggleCaptureMode = viewModel::setCaptureMode,
+                                onRequestTakePhoto = ::launchCameraCapture,
+                                onRequestPickPhoto = {
+                                    pickPhotoLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                onToggleAiPanel = { viewModel.setAiPanelOpen(!state.isAiPanelOpen) },
+                                onRequestExportPdf = {
+                                    val title = state.activeTab?.meta?.title ?: "Apuntes"
+                                    exportPdfLauncher.launch(viewModel.pdfManager.safeFileName(title, "pdf"))
+                                },
+                                onRequestSharePdf = ::shareActivePdf,
+                                onRequestDriveSync = { showDriveSyncDialog = true },
+                                onOpenSettings = { showSettingsDialog = true },
+                                onPageMutated = viewModel::onPageMutated,
+                                onZoomChanged = viewModel::onZoomChanged,
+                                onRequestTextBoxAt = { x, y, existing ->
+                                    pendingTextBoxRequest = Triple(x, y, existing)
+                                },
+                                onPhotoTapped = { photo -> selectedPhotoForActions = photo },
+                                onRegionCaptured = viewModel::captureRegion,
+                                onViewportSettled = viewModel::onViewportSettled,
+                                onSelectionChanged = viewModel::onSelectionChanged,
+                                onRegisterCanvasRef = { view -> activeCanvasView = view },
+                                aiSideSheetContent = {
+                                    AiSummaryPanel(
+                                        state = state,
+                                        onClose = { viewModel.setAiPanelOpen(false) },
+                                        onRunSummary = viewModel::runAiSummary,
+                                        onInsertAsNewPage = viewModel::insertAiSummaryAsNewPage,
+                                        onInsertOnCurrentPage = viewModel::insertAiSummaryOnCurrentPage,
+                                        onOpenSettings = { showSettingsDialog = true }
+                                    )
+                                }
+                            )
+                        } else {
+                            LibraryScreen(
+                                state = state,
+                                onSelectSection = viewModel::selectSection,
+                                onSelectFolder = viewModel::selectFolder,
+                                onRequestOpenFolder = { folder ->
+                                    runProtectedIfLocked(folder.isLocked, "Abrir carpeta \"${folder.name}\"") {
+                                        viewModel.selectFolder(folder.id)
+                                    }
+                                },
+                                onSearchChange = viewModel::updateSearchQuery,
+                                onOpenNotebook = { meta ->
+                                    runProtectedIfLocked(meta.isLocked, "Abrir \"${meta.title}\"") {
+                                        viewModel.openNotebook(meta.id)
+                                    }
+                                },
+                                onToggleFavorite = viewModel::toggleFavorite,
+                                onToggleNotebookLocked = viewModel::toggleNotebookLocked,
+                                onDeleteNotebook = viewModel::deleteNotebook,
+                                onToggleFolderFavorite = viewModel::toggleFolderFavorite,
+                                onToggleFolderLocked = viewModel::toggleFolderLocked,
+                                onExportFolderPdfZip = { folder ->
+                                    runProtectedIfLocked(folder.isLocked, "Exportar \"${folder.name}\"") {
+                                        val count = state.library.notebooks.count { it.folderId == folder.id }
+                                        if (count == 0) {
+                                            viewModel.showToast("La carpeta \"${folder.name}\" está vacía.")
+                                        } else {
+                                            pendingFolderToZip = folder
+                                            exportFolderZipLauncher.launch(
+                                                viewModel.pdfManager.safeFileName("${folder.name}_PDFs", "zip")
+                                            )
+                                        }
+                                    }
+                                },
+                                onShareFolderPdfZip = { folder ->
+                                    runProtectedIfLocked(folder.isLocked, "Compartir \"${folder.name}\"") {
+                                        shareFolderZip(folder)
+                                    }
+                                },
+                                onDeleteFolder = viewModel::deleteFolder,
+                                onShowNewNotebookDialog = { showNewNotebookDialog = true },
+                                onShowCreateFolderDialog = { showCreateFolderDialog = true },
+                                onRequestImportPdf = { importPdfLauncher.launch(arrayOf("application/pdf")) },
+                                onRequestImportBundle = {
+                                    importBundleLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
+                                },
+                                onRequestLinkDriveFolder = { linkDriveFolderLauncher.launch(null) },
+                                onOpenSecurity = { showSecurityDialog = true },
+                                onOpenSettings = { showSettingsDialog = true },
+                                onRefreshDriveCloud = viewModel::refreshDriveCloudFiles,
+                                onDownloadCloudFile = viewModel::downloadCloudNotebook
+                            )
+                        }
+                    }
+                }
+
+                if (showNewNotebookDialog) {
+                    NewNotebookDialog(
+                        onDismiss = { showNewNotebookDialog = false },
+                        onCreate = { title, cover, template, tone, orientation ->
+                            showNewNotebookDialog = false
+                            viewModel.createNotebook(title, cover, template, tone, orientation)
+                        }
+                    )
+                }
+
+                if (showCreateFolderDialog) {
+                    CreateFolderDialog(
+                        onDismiss = { showCreateFolderDialog = false },
+                        onCreate = { name, colorHex -> viewModel.createFolder(name, colorHex) }
+                    )
+                }
+
+                if (showSecurityDialog) {
+                    SecuritySettingsDialog(
+                        settings = state.settings,
+                        canUseBiometrics = biometricReady,
+                        onDismiss = { showSecurityDialog = false },
+                        onSave = viewModel::saveSecuritySettings,
+                        onDisablePin = viewModel::disablePinAndLock
+                    )
+                }
+
+                if (showSettingsDialog) {
+                    SettingsDialog(
+                        settings = state.settings,
+                        onDismiss = { showSettingsDialog = false },
+                        onSave = viewModel::saveSettings,
+                        onLinkDriveFolder = { linkDriveFolderLauncher.launch(null) }
+                    )
+                }
+
+                if (showDriveSyncDialog) {
+                    DriveSyncDialog(
+                        state = state,
+                        onDismiss = { showDriveSyncDialog = false },
+                        onLinkFolder = { linkDriveFolderLauncher.launch(null) },
+                        onBackupToLinkedFolder = { viewModel.backupActiveToLinkedDriveFolder(true) },
+                        onSyncToCloudApi = { viewModel.syncActiveToDriveCloud(true) },
+                        onOpenSettings = { showSettingsDialog = true }
+                    )
+                }
+
+                pendingUnlockAction?.let { (title, action) ->
+                    PinPromptDialog(
+                        title = title,
+                        biometricAvailable = biometricReady && state.settings.biometricUnlockEnabled,
+                        onVerifyPin = viewModel::verifyPin,
+                        onTriggerBiometric = {
+                            AppSecurityManager.promptBiometricUnlock(
+                                activity = this@MainActivity,
+                                title = title,
+                                onSuccess = {
+                                    pendingUnlockAction = null
+                                    action()
+                                },
+                                onError = { msg -> viewModel.showToast(msg) }
+                            )
+                        },
+                        onSuccess = {
+                            pendingUnlockAction = null
+                            action()
+                        },
+                        onDismiss = { pendingUnlockAction = null }
+                    )
+                }
+
+                val currentTab = state.activeTab
+                if (showThumbnailsDialog && currentTab != null) {
+                    PageThumbnailsDialog(
+                        pages = currentTab.pages,
+                        currentIndex = currentTab.currentPageIndex,
+                        onDismiss = { showThumbnailsDialog = false },
+                        onSelectPage = viewModel::goToPage,
+                        onDuplicatePage = viewModel::duplicatePage,
+                        onDeletePage = viewModel::deletePage,
+                        onAddPage = { showAddPageDialog = true }
+                    )
+                }
+
+                if (showAddPageDialog && currentTab != null) {
+                    AddPageDialog(
+                        defaultTemplate = currentTab.meta.defaultTemplate,
+                        defaultTone = currentTab.meta.defaultTone,
+                        onDismiss = { showAddPageDialog = false },
+                        onAdd = { tpl, tone -> viewModel.addPage(tpl, tone) }
+                    )
+                }
+
+                pendingTextBoxRequest?.let { (x, y, existing) ->
+                    TextBoxEditDialog(
+                        initialX = x,
+                        initialY = y,
+                        existing = existing,
+                        defaultColor = state.activeColorArgb,
+                        onDismiss = { pendingTextBoxRequest = null },
+                        onSave = viewModel::upsertTextBox,
+                        onDelete = viewModel::deleteTextBox
+                    )
+                }
+
+                selectedPhotoForActions?.let { photo ->
+                    PhotoActionDialog(
+                        photo = photo,
+                        onDismiss = { selectedPhotoForActions = null },
+                        onFocusPhotoForZoom950 = { activeCanvasView?.focusOnPhoto(photo) },
+                        onScaleLarger = { viewModel.resizePhoto(photo.id, 1.25f) },
+                        onScaleSmaller = { viewModel.resizePhoto(photo.id, 0.80f) },
+                        onRotate90 = { viewModel.rotatePhoto90(photo.id) },
+                        onDelete = { viewModel.deletePhoto(photo.id) }
+                    )
+                }
+
+                state.pendingCapture?.let { cap ->
+                    RegionCaptureResultDialog(
+                        capture = cap,
+                        onDismiss = viewModel::dismissPendingCapture,
+                        onInsertCurrentPage = viewModel::insertPendingCaptureOnCurrentPage,
+                        onInsertNewPage = viewModel::insertPendingCaptureOnNewPage
+                    )
+                }
+            }
+        }
+    }
+}

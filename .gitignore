@@ -1,0 +1,20 @@
+# Subproject built as a separate repository
+AstroVisionAR/
+
+# Gradle & Android build artifacts
+.gradle/
+.kotlin/
+build/
+app/build/
+local.properties
+.idea/
+*.iml
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Release / Debug APKs & Signing Keys (APKs are published via GitHub Releases)
+*.apk
+*.aab
+*.jks
+*.keystore

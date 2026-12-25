@@ -1,0 +1,1275 @@
+package com.inknotes.tablet.ui
+
+import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.RectF
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.inknotes.tablet.ai.GeminiPdfSummarizer
+import com.inknotes.tablet.ai.SummaryResult
+import com.inknotes.tablet.ai.SummaryScope
+import com.inknotes.tablet.ai.SummaryStyle
+import com.inknotes.tablet.canvas.PaperRenderer
+import com.inknotes.tablet.data.AppSettings
+import com.inknotes.tablet.data.NotebookRepository
+import com.inknotes.tablet.data.SecureSettingsStore
+import com.inknotes.tablet.drive.DriveRemoteFile
+import com.inknotes.tablet.drive.GoogleDriveManager
+import com.inknotes.tablet.model.CoverStyle
+import com.inknotes.tablet.model.FolderItem
+import com.inknotes.tablet.model.LibraryIndex
+import com.inknotes.tablet.model.NotePage
+import com.inknotes.tablet.model.NotebookMeta
+import com.inknotes.tablet.model.PageOrientation
+import com.inknotes.tablet.model.PaperTemplate
+import com.inknotes.tablet.model.PaperTone
+import com.inknotes.tablet.model.PenTool
+import com.inknotes.tablet.model.PhotoElement
+import com.inknotes.tablet.model.ShapeKind
+import com.inknotes.tablet.model.TextBoxElement
+import com.inknotes.tablet.model.UndoSnapshot
+import com.inknotes.tablet.model.newId
+import com.inknotes.tablet.pdf.PdfImportExportManager
+import com.inknotes.tablet.security.AppSecurityManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.OutputStream
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+enum class LibrarySection {
+    ALL_DOCS,
+    FAVORITES,
+    FAVORITE_FOLDERS,
+    GOOGLE_DRIVE
+}
+
+data class OpenNotebookTab(
+    val meta: NotebookMeta,
+    val pages: List<NotePage>,
+    val currentPageIndex: Int = 0
+)
+
+data class PendingRegionCapture(
+    val jpegBytes: ByteArray,
+    val widthUnits: Float,
+    val heightUnits: Float,
+    val sourceRect: RectF
+)
+
+data class UiState(
+    val isLoading: Boolean = true,
+    val library: LibraryIndex = LibraryIndex(),
+    val selectedSection: LibrarySection = LibrarySection.ALL_DOCS,
+    val selectedFolderId: String? = null,
+    val searchQuery: String = "",
+    val settings: AppSettings = AppSettings(),
+
+    // Multi-document tabs (GoodNotes-style)
+    val openTabs: List<OpenNotebookTab> = emptyList(),
+    val activeNotebookId: String? = null,
+    val isInEditor: Boolean = false,
+
+    // Editor toolbar state
+    val isHandwritingEnabled: Boolean = true,
+    val stylusOnlyMode: Boolean = false,
+    val activeTool: PenTool = PenTool.FOUNTAIN_PEN,
+    val activeColorArgb: Long = 0xFF111827,
+    val activeStrokeWidth: Float = 4.5f,
+    val activeShapeKind: ShapeKind = ShapeKind.RECTANGLE,
+    val isCaptureMode: Boolean = false,
+    val zoomPercent: Int = 100,
+    val isPhotoFocused: Boolean = false,
+    val selectedElementCount: Int = 0,
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
+
+    // Active page PDF bitmaps
+    val pdfBaseBitmap: Bitmap? = null,
+    val pdfTileBitmap: Bitmap? = null,
+    val pdfTileWorldRect: RectF? = null,
+
+    // AI Summary panel state
+    val isAiPanelOpen: Boolean = false,
+    val isSummarizing: Boolean = false,
+    val aiResult: SummaryResult? = null,
+    val aiError: String? = null,
+
+    // Google Drive state
+    val isSyncingDrive: Boolean = false,
+    val driveFiles: List<DriveRemoteFile> = emptyList(),
+    val driveStatusMessage: String? = null,
+
+    // Temporary notifications & overlays
+    val toastMessage: String? = null,
+    val pendingCapture: PendingRegionCapture? = null,
+
+    // Security runtime state
+    val isAppLocked: Boolean = false
+) {
+    val activeTab: OpenNotebookTab?
+        get() = openTabs.firstOrNull { it.meta.id == activeNotebookId }
+
+    val activePage: NotePage?
+        get() = activeTab?.let { tab -> tab.pages.getOrNull(tab.currentPageIndex.coerceIn(0, (tab.pages.size - 1).coerceAtLeast(0))) }
+}
+
+class AppViewModel(application: Application) : AndroidViewModel(application) {
+
+    val repository = NotebookRepository(application.filesDir)
+    val settingsStore = SecureSettingsStore(application)
+    val pdfManager = PdfImportExportManager(application, repository)
+    val summarizer = GeminiPdfSummarizer()
+    val driveManager = GoogleDriveManager(application, repository, pdfManager)
+
+    private val _uiState = MutableStateFlow(UiState())
+    val uiState: StateFlow<UiState> = _uiState.asStateFlow()
+
+    private val undoStacks = mutableMapOf<String, ArrayDeque<UndoSnapshot>>()
+    private val redoStacks = mutableMapOf<String, ArrayDeque<UndoSnapshot>>()
+    private val photoBitmapCache = mutableMapOf<String, Bitmap>()
+    private var saveJob: Job? = null
+    private var tileJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            val loadedSettings = settingsStore.load()
+            val seededLibrary = repository.ensureSeeded()
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    library = seededLibrary,
+                    settings = loadedSettings,
+                    stylusOnlyMode = loadedSettings.stylusOnlyDefault,
+                    isAppLocked = loadedSettings.appLockEnabled && loadedSettings.hasPinConfigured
+                )
+            }
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        pdfManager.close()
+        photoBitmapCache.values.forEach { if (!it.isRecycled) it.recycle() }
+        photoBitmapCache.clear()
+    }
+
+    fun consumeToast() {
+        _uiState.update { it.copy(toastMessage = null) }
+    }
+
+    fun showToast(msg: String) {
+        _uiState.update { it.copy(toastMessage = msg) }
+    }
+
+    // -------------------------------------------------------------------------
+    // Library & Folder Navigation
+    // -------------------------------------------------------------------------
+
+    fun refreshLibrary() {
+        viewModelScope.launch {
+            val lib = repository.loadLibraryIndex()
+            _uiState.update { it.copy(library = lib) }
+        }
+    }
+
+    fun selectSection(section: LibrarySection) {
+        _uiState.update { it.copy(selectedSection = section, selectedFolderId = null) }
+        if (section == LibrarySection.GOOGLE_DRIVE && _uiState.value.settings.driveOAuthAccessToken.isNotBlank()) {
+            refreshDriveCloudFiles()
+        }
+    }
+
+    fun selectFolder(folderId: String?) {
+        _uiState.update { it.copy(selectedFolderId = folderId, selectedSection = LibrarySection.ALL_DOCS) }
+    }
+
+    fun updateSearchQuery(query: String) {
+        _uiState.update { it.copy(searchQuery = query) }
+    }
+
+    fun createFolder(name: String, colorHex: Long) {
+        viewModelScope.launch {
+            repository.createFolder(name, colorHex)
+            refreshLibrary()
+            showToast("Carpeta \"$name\" creada.")
+        }
+    }
+
+    fun deleteFolder(folder: FolderItem) {
+        viewModelScope.launch {
+            repository.deleteFolder(folder.id)
+            if (_uiState.value.selectedFolderId == folder.id) {
+                _uiState.update { it.copy(selectedFolderId = null) }
+            }
+            refreshLibrary()
+            showToast("Carpeta eliminada.")
+        }
+    }
+
+    fun toggleFolderFavorite(folder: FolderItem) {
+        viewModelScope.launch {
+            val updated = repository.toggleFolderFavorite(folder.id)
+            refreshLibrary()
+            if (updated != null) {
+                showToast(
+                    if (updated.isFavorite) "Carpeta \"${updated.name}\" añadida a Favoritas."
+                    else "Carpeta \"${updated.name}\" quitada de Favoritas."
+                )
+            }
+        }
+    }
+
+    fun toggleFolderLocked(folder: FolderItem) {
+        viewModelScope.launch {
+            val settings = _uiState.value.settings
+            if (!settings.hasPinConfigured && !folder.isLocked) {
+                showToast("Configura primero un PIN en Seguridad para bloquear carpetas.")
+                return@launch
+            }
+            val updated = repository.setFolderLocked(folder.id, !folder.isLocked)
+            refreshLibrary()
+            if (updated != null) {
+                showToast(if (updated.isLocked) "Carpeta bloqueada con PIN/Huella." else "Bloqueo quitado de la carpeta.")
+            }
+        }
+    }
+
+    fun toggleNotebookLocked(meta: NotebookMeta) {
+        viewModelScope.launch {
+            val settings = _uiState.value.settings
+            if (!settings.hasPinConfigured && !meta.isLocked) {
+                showToast("Configura primero un PIN en Seguridad para bloquear cuadernos.")
+                return@launch
+            }
+            val updated = repository.setNotebookLocked(meta.id, !meta.isLocked)
+            refreshLibrary()
+            if (updated != null) {
+                _uiState.update { state ->
+                    state.copy(
+                        openTabs = state.openTabs.map { tab ->
+                            if (tab.meta.id == updated.id) tab.copy(meta = updated) else tab
+                        }
+                    )
+                }
+                showToast(if (updated.isLocked) "Cuaderno bloqueado con PIN/Huella." else "Bloqueo quitado.")
+            }
+        }
+    }
+
+    fun exportFolderAsPdfZipToStream(
+        folder: FolderItem,
+        outputStream: OutputStream,
+        onDone: (Boolean, String) -> Unit
+    ) {
+        val notebooks = _uiState.value.library.notebooks.filter { it.folderId == folder.id }
+        if (notebooks.isEmpty()) {
+            runCatching { outputStream.close() }
+            onDone(false, "La carpeta \"${folder.name}\" no contiene cuadernos.")
+            return
+        }
+        viewModelScope.launch {
+            showToast("Exportando ${notebooks.size} PDF(s) en ZIP…")
+            runCatching {
+                val count = pdfManager.exportFolderAsPdfZip(folder, notebooks, outputStream)
+                withContext(Dispatchers.IO) { outputStream.close() }
+                onDone(true, "ZIP exportado con $count PDF(s) de \"${folder.name}\".")
+            }.onFailure { err ->
+                runCatching { outputStream.close() }
+                onDone(false, "Error al exportar carpeta ZIP: ${err.message}")
+            }
+        }
+    }
+
+    suspend fun exportFolderToShareZipFile(folder: FolderItem): File? = withContext(Dispatchers.IO) {
+        val notebooks = _uiState.value.library.notebooks.filter { it.folderId == folder.id }
+        if (notebooks.isEmpty()) return@withContext null
+        val shareDir = File(getApplication<Application>().cacheDir, "shared").apply { mkdirs() }
+        val file = File(shareDir, pdfManager.safeFileName("${folder.name}_PDFs", "zip"))
+        file.outputStream().use { os ->
+            pdfManager.exportFolderAsPdfZip(folder, notebooks, os)
+        }
+        file
+    }
+
+    fun lockAppIfEnabled() {
+        val s = _uiState.value.settings
+        if (s.appLockEnabled && s.hasPinConfigured && s.autoLockImmediately) {
+            _uiState.update { it.copy(isAppLocked = true) }
+        }
+    }
+
+    fun unlockApp() {
+        AppSecurityManager.resetFailedAttempts()
+        _uiState.update { it.copy(isAppLocked = false) }
+    }
+
+    fun saveSecuritySettings(
+        appLockEnabled: Boolean,
+        newPin: String?,
+        biometricEnabled: Boolean,
+        blockScreenshots: Boolean,
+        autoLockImmediately: Boolean
+    ) {
+        val current = _uiState.value.settings
+        val (pinHash, pinSalt) = if (!newPin.isNullOrBlank()) {
+            val salt = AppSecurityManager.generateSaltBase64()
+            val hash = AppSecurityManager.hashPin(newPin, salt)
+            hash to salt
+        } else {
+            current.pinHash to current.pinSalt
+        }
+        val finalLockEnabled = appLockEnabled && pinHash.isNotBlank() && pinSalt.isNotBlank()
+        val updated = current.copy(
+            appLockEnabled = finalLockEnabled,
+            pinHash = pinHash,
+            pinSalt = pinSalt,
+            biometricUnlockEnabled = biometricEnabled,
+            blockScreenshots = blockScreenshots,
+            autoLockImmediately = autoLockImmediately
+        )
+        settingsStore.save(updated)
+        _uiState.update { it.copy(settings = updated) }
+        showToast("Configuración de seguridad guardada.")
+    }
+
+    fun disablePinAndLock() {
+        val current = _uiState.value.settings
+        val updated = current.copy(
+            appLockEnabled = false,
+            pinHash = "",
+            pinSalt = ""
+        )
+        settingsStore.save(updated)
+        _uiState.update { it.copy(settings = updated, isAppLocked = false) }
+        showToast("Bloqueo por PIN desactivado.")
+    }
+
+    fun verifyPin(inputPin: String): Boolean {
+        val s = _uiState.value.settings
+        return AppSecurityManager.verifyPin(inputPin, s.pinHash, s.pinSalt)
+    }
+
+    fun createNotebook(
+        title: String,
+        coverStyle: CoverStyle,
+        template: PaperTemplate,
+        tone: PaperTone,
+        orientation: PageOrientation,
+        openAfter: Boolean = true
+    ) {
+        viewModelScope.launch {
+            val meta = repository.createNotebook(
+                title = title,
+                folderId = _uiState.value.selectedFolderId,
+                coverStyle = coverStyle,
+                template = template,
+                tone = tone,
+                orientation = orientation
+            )
+            refreshLibrary()
+            if (openAfter) openNotebook(meta.id)
+        }
+    }
+
+    fun toggleFavorite(meta: NotebookMeta) {
+        viewModelScope.launch {
+            val updated = meta.copy(isFavorite = !meta.isFavorite)
+            repository.updateNotebookMeta(updated)
+            refreshLibrary()
+            _uiState.update { state ->
+                state.copy(
+                    openTabs = state.openTabs.map { tab ->
+                        if (tab.meta.id == updated.id) tab.copy(meta = updated) else tab
+                    }
+                )
+            }
+        }
+    }
+
+    fun renameNotebook(meta: NotebookMeta, newTitle: String) {
+        viewModelScope.launch {
+            val trimmed = newTitle.trim()
+            if (trimmed.isEmpty()) return@launch
+            val updated = meta.copy(title = trimmed)
+            repository.updateNotebookMeta(updated)
+            refreshLibrary()
+            _uiState.update { state ->
+                state.copy(
+                    openTabs = state.openTabs.map { tab ->
+                        if (tab.meta.id == updated.id) tab.copy(meta = updated) else tab
+                    }
+                )
+            }
+        }
+    }
+
+    fun deleteNotebook(notebookId: String) {
+        viewModelScope.launch {
+            closeTab(notebookId)
+            repository.deleteNotebook(notebookId)
+            refreshLibrary()
+            showToast("Cuaderno eliminado.")
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Multi-Document Tabs & Editor Lifecycle
+    // -------------------------------------------------------------------------
+
+    fun openNotebook(notebookId: String) {
+        val existing = _uiState.value.openTabs.firstOrNull { it.meta.id == notebookId }
+        if (existing != null) {
+            _uiState.update {
+                it.copy(
+                    activeNotebookId = notebookId,
+                    isInEditor = true,
+                    isPhotoFocused = false,
+                    zoomPercent = 100
+                )
+            }
+            updateUndoRedoFlags()
+            loadPdfBaseForActivePage()
+            return
+        }
+
+        viewModelScope.launch {
+            val meta = repository.loadNotebookMeta(notebookId) ?: return@launch
+            val pages = repository.loadPages(notebookId).ifEmpty {
+                listOf(NotePage(pageNumber = 1, template = meta.defaultTemplate, tone = meta.defaultTone))
+            }
+            val newTab = OpenNotebookTab(meta = meta, pages = pages, currentPageIndex = 0)
+            _uiState.update { state ->
+                state.copy(
+                    openTabs = state.openTabs + newTab,
+                    activeNotebookId = notebookId,
+                    isInEditor = true,
+                    isPhotoFocused = false,
+                    zoomPercent = 100,
+                    aiResult = null,
+                    aiError = null
+                )
+            }
+            updateUndoRedoFlags()
+            loadPdfBaseForActivePage()
+        }
+    }
+
+    fun returnToLibrary() {
+        _uiState.update { it.copy(isInEditor = false, isCaptureMode = false, isAiPanelOpen = false) }
+        refreshLibrary()
+    }
+
+    fun closeTab(notebookId: String) {
+        _uiState.update { state ->
+            val remaining = state.openTabs.filterNot { it.meta.id == notebookId }
+            val nextActive = when {
+                state.activeNotebookId != notebookId -> state.activeNotebookId
+                remaining.isNotEmpty() -> remaining.last().meta.id
+                else -> null
+            }
+            state.copy(
+                openTabs = remaining,
+                activeNotebookId = nextActive,
+                isInEditor = if (nextActive == null) false else state.isInEditor,
+                pdfBaseBitmap = if (nextActive == null) null else state.pdfBaseBitmap,
+                pdfTileBitmap = if (nextActive == null) null else state.pdfTileBitmap
+            )
+        }
+        if (_uiState.value.activeNotebookId != null) {
+            updateUndoRedoFlags()
+            loadPdfBaseForActivePage()
+        }
+    }
+
+    fun goToPage(index: Int) {
+        val tab = _uiState.value.activeTab ?: return
+        val clamped = index.coerceIn(0, (tab.pages.size - 1).coerceAtLeast(0))
+        if (clamped == tab.currentPageIndex) return
+        _uiState.update { state ->
+            state.copy(
+                openTabs = state.openTabs.map {
+                    if (it.meta.id == tab.meta.id) it.copy(currentPageIndex = clamped) else it
+                },
+                pdfTileBitmap = null,
+                pdfTileWorldRect = null,
+                isPhotoFocused = false,
+                zoomPercent = 100,
+                selectedElementCount = 0
+            )
+        }
+        updateUndoRedoFlags()
+        loadPdfBaseForActivePage()
+    }
+
+    fun addPage(template: PaperTemplate, tone: PaperTone, insertAfterCurrent: Boolean = true) {
+        val tab = _uiState.value.activeTab ?: return
+        val newPage = NotePage(
+            id = newId(),
+            pageNumber = 1,
+            template = template,
+            tone = tone,
+            width = tab.meta.orientation.widthUnits,
+            height = tab.meta.orientation.heightUnits
+        )
+        val insertIdx = if (insertAfterCurrent) {
+            (tab.currentPageIndex + 1).coerceIn(0, tab.pages.size)
+        } else {
+            tab.pages.size
+        }
+        val updatedPages = tab.pages.toMutableList().apply { add(insertIdx, newPage) }
+            .mapIndexed { i, p -> p.copy(pageNumber = i + 1) }
+
+        commitPageList(tab.meta.id, updatedPages, insertIdx)
+        showToast("Página añadida.")
+    }
+
+    fun duplicatePage(index: Int) {
+        val tab = _uiState.value.activeTab ?: return
+        val source = tab.pages.getOrNull(index) ?: return
+        val copy = source.copy(id = newId())
+        val updatedPages = tab.pages.toMutableList().apply { add(index + 1, copy) }
+            .mapIndexed { i, p -> p.copy(pageNumber = i + 1) }
+        commitPageList(tab.meta.id, updatedPages, index + 1)
+    }
+
+    fun deletePage(index: Int) {
+        val tab = _uiState.value.activeTab ?: return
+        if (tab.pages.size <= 1) {
+            showToast("El cuaderno debe tener al menos una página.")
+            return
+        }
+        val removed = tab.pages.getOrNull(index) ?: return
+        val updatedPages = tab.pages.toMutableList().apply { removeAt(index) }
+            .mapIndexed { i, p -> p.copy(pageNumber = i + 1) }
+        val nextIdx = index.coerceIn(0, updatedPages.lastIndex)
+        viewModelScope.launch { repository.deletePageFile(tab.meta.id, removed.id) }
+        commitPageList(tab.meta.id, updatedPages, nextIdx)
+    }
+
+    fun movePage(fromIndex: Int, toIndex: Int) {
+        val tab = _uiState.value.activeTab ?: return
+        if (fromIndex !in tab.pages.indices || toIndex !in tab.pages.indices || fromIndex == toIndex) return
+        val list = tab.pages.toMutableList()
+        val moved = list.removeAt(fromIndex)
+        list.add(toIndex, moved)
+        val renumbered = list.mapIndexed { i, p -> p.copy(pageNumber = i + 1) }
+        commitPageList(tab.meta.id, renumbered, toIndex)
+    }
+
+    private fun commitPageList(notebookId: String, pages: List<NotePage>, newIndex: Int) {
+        _uiState.update { state ->
+            state.copy(
+                openTabs = state.openTabs.map {
+                    if (it.meta.id == notebookId) {
+                        it.copy(
+                            meta = it.meta.copy(pageCount = pages.size),
+                            pages = pages,
+                            currentPageIndex = newIndex
+                        )
+                    } else it
+                }
+            )
+        }
+        viewModelScope.launch {
+            repository.savePageOrder(notebookId, pages)
+            refreshLibrary()
+        }
+        updateUndoRedoFlags()
+        loadPdfBaseForActivePage()
+    }
+
+    // -------------------------------------------------------------------------
+    // Tool & Handwriting Controls
+    // -------------------------------------------------------------------------
+
+    fun toggleHandwriting() {
+        _uiState.update { state ->
+            val next = !state.isHandwritingEnabled
+            state.copy(
+                isHandwritingEnabled = next,
+                isCaptureMode = if (!next) false else state.isCaptureMode
+            )
+        }
+    }
+
+    fun toggleStylusOnly() {
+        val next = !_uiState.value.stylusOnlyMode
+        _uiState.update { it.copy(stylusOnlyMode = next) }
+        settingsStore.save(_uiState.value.settings.copy(stylusOnlyDefault = next))
+        showToast(if (next) "Solo Stylus activo (palma rechazada)" else "Escritura con Stylus y dedo")
+    }
+
+    fun selectTool(tool: PenTool) {
+        val defaultWidth = when (tool) {
+            PenTool.HIGHLIGHTER -> 28f
+            PenTool.BRUSH_PEN -> 8f
+            PenTool.BALLPOINT_PEN -> 3.5f
+            PenTool.FOUNTAIN_PEN -> 4.5f
+            else -> _uiState.value.activeStrokeWidth
+        }
+        _uiState.update {
+            it.copy(
+                activeTool = tool,
+                activeStrokeWidth = defaultWidth,
+                isHandwritingEnabled = true,
+                isCaptureMode = false
+            )
+        }
+    }
+
+    fun selectColor(colorArgb: Long) {
+        _uiState.update { it.copy(activeColorArgb = colorArgb) }
+    }
+
+    fun selectStrokeWidth(width: Float) {
+        _uiState.update { it.copy(activeStrokeWidth = width.coerceIn(1.5f, 48f)) }
+    }
+
+    fun selectShapeKind(kind: ShapeKind) {
+        _uiState.update { it.copy(activeShapeKind = kind, activeTool = PenTool.SHAPES, isHandwritingEnabled = true) }
+    }
+
+    fun setCaptureMode(enabled: Boolean) {
+        _uiState.update { it.copy(isCaptureMode = enabled) }
+    }
+
+    fun onZoomChanged(displayPercent: Int, isPhotoFocused: Boolean) {
+        _uiState.update { it.copy(zoomPercent = displayPercent, isPhotoFocused = isPhotoFocused) }
+    }
+
+    fun onSelectionChanged(count: Int) {
+        _uiState.update { it.copy(selectedElementCount = count) }
+    }
+
+    // -------------------------------------------------------------------------
+    // Page Mutation, Undo/Redo, and Autosave
+    // -------------------------------------------------------------------------
+
+    fun onPageMutated(updatedPage: NotePage, pushUndo: Boolean) {
+        val tab = _uiState.value.activeTab ?: return
+        val currentPage = tab.pages.getOrNull(tab.currentPageIndex) ?: return
+
+        if (pushUndo) {
+            val uStack = undoStacks.getOrPut(currentPage.id) { ArrayDeque() }
+            uStack.addLast(UndoSnapshot.from(currentPage))
+            while (uStack.size > 40) uStack.removeFirst()
+            redoStacks[currentPage.id]?.clear()
+        }
+
+        _uiState.update { state ->
+            state.copy(
+                openTabs = state.openTabs.map { t ->
+                    if (t.meta.id == tab.meta.id) {
+                        t.copy(pages = t.pages.map { p -> if (p.id == updatedPage.id) updatedPage else p })
+                    } else t
+                }
+            )
+        }
+        updateUndoRedoFlags()
+
+        saveJob?.cancel()
+        saveJob = viewModelScope.launch {
+            delay(250L)
+            repository.savePage(tab.meta.id, updatedPage)
+        }
+    }
+
+    fun undo() {
+        val page = _uiState.value.activePage ?: return
+        val tab = _uiState.value.activeTab ?: return
+        val uStack = undoStacks[page.id] ?: return
+        if (uStack.isEmpty()) return
+        val snapshot = uStack.removeLast()
+        val rStack = redoStacks.getOrPut(page.id) { ArrayDeque() }
+        rStack.addLast(UndoSnapshot.from(page))
+        val restored = snapshot.applyTo(page)
+        applyRestoredPage(tab.meta.id, restored)
+    }
+
+    fun redo() {
+        val page = _uiState.value.activePage ?: return
+        val tab = _uiState.value.activeTab ?: return
+        val rStack = redoStacks[page.id] ?: return
+        if (rStack.isEmpty()) return
+        val snapshot = rStack.removeLast()
+        val uStack = undoStacks.getOrPut(page.id) { ArrayDeque() }
+        uStack.addLast(UndoSnapshot.from(page))
+        val restored = snapshot.applyTo(page)
+        applyRestoredPage(tab.meta.id, restored)
+    }
+
+    private fun applyRestoredPage(notebookId: String, restored: NotePage) {
+        _uiState.update { state ->
+            state.copy(
+                openTabs = state.openTabs.map { t ->
+                    if (t.meta.id == notebookId) {
+                        t.copy(pages = t.pages.map { p -> if (p.id == restored.id) restored else p })
+                    } else t
+                }
+            )
+        }
+        updateUndoRedoFlags()
+        viewModelScope.launch { repository.savePage(notebookId, restored) }
+    }
+
+    private fun updateUndoRedoFlags() {
+        val pageId = _uiState.value.activePage?.id
+        _uiState.update {
+            it.copy(
+                canUndo = pageId != null && (undoStacks[pageId]?.isNotEmpty() == true),
+                canRedo = pageId != null && (redoStacks[pageId]?.isNotEmpty() == true)
+            )
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Text Boxes & Photos / Captures
+    // -------------------------------------------------------------------------
+
+    fun upsertTextBox(textBox: TextBoxElement, isNew: Boolean) {
+        val page = _uiState.value.activePage ?: return
+        val updated = if (isNew) {
+            page.copy(textBoxes = page.textBoxes + textBox)
+        } else {
+            page.copy(textBoxes = page.textBoxes.map { if (it.id == textBox.id) textBox else it })
+        }
+        onPageMutated(updated, pushUndo = true)
+    }
+
+    fun deleteTextBox(id: String) {
+        val page = _uiState.value.activePage ?: return
+        onPageMutated(page.copy(textBoxes = page.textBoxes.filterNot { it.id == id }), pushUndo = true)
+    }
+
+    fun loadPhotoBitmap(photo: PhotoElement): Bitmap? {
+        val nbId = _uiState.value.activeNotebookId ?: return null
+        val key = "$nbId/${photo.assetFileName}"
+        photoBitmapCache[key]?.let { if (!it.isRecycled) return it }
+        val file = repository.assetFile(nbId, photo.assetFileName)
+        if (!file.exists()) return null
+        val bmp = BitmapFactory.decodeFile(file.absolutePath) ?: return null
+        photoBitmapCache[key] = bmp
+        return bmp
+    }
+
+    fun insertPhotoFromBytes(bytes: ByteArray, extension: String = "jpg", caption: String = "") {
+        val tab = _uiState.value.activeTab ?: return
+        val page = _uiState.value.activePage ?: return
+        viewModelScope.launch {
+            val fileName = repository.saveAssetBytes(tab.meta.id, extension, bytes)
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            val imgW = bounds.outWidth.coerceAtLeast(1).toFloat()
+            val imgH = bounds.outHeight.coerceAtLeast(1).toFloat()
+            val maxW = page.width * 0.68f
+            val maxH = page.height * 0.55f
+            val scale = min(maxW / imgW, maxH / imgH)
+            val placedW = (imgW * scale).coerceAtLeast(180f)
+            val placedH = (imgH * scale).coerceAtLeast(120f)
+            val photo = PhotoElement(
+                assetFileName = fileName,
+                x = (page.width - placedW) / 2f,
+                y = (page.height - placedH) / 2f,
+                width = placedW,
+                height = placedH,
+                caption = caption
+            )
+            onPageMutated(page.copy(photos = page.photos + photo), pushUndo = true)
+            showToast("Imagen insertada. Toca la foto (en modo Lectura o Lazo) para enfocar hasta 950%.")
+        }
+    }
+
+    fun insertPhotoFromUri(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val bytes = getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: error("No se pudo leer la imagen.")
+                val compressed = compressImageForNotebook(bytes, maxDim = 2200)
+                insertPhotoFromBytes(compressed, "jpg")
+            }.onFailure {
+                showToast("Error al importar imagen: ${it.message}")
+            }
+        }
+    }
+
+    fun insertPhotoFromFile(file: File) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val bytes = file.readBytes()
+                val compressed = compressImageForNotebook(bytes, maxDim = 2200)
+                insertPhotoFromBytes(compressed, "jpg", caption = "Foto")
+            }.onFailure {
+                showToast("Error al procesar la foto: ${it.message}")
+            }
+        }
+    }
+
+    private fun compressImageForNotebook(rawBytes: ByteArray, maxDim: Int): ByteArray {
+        val original = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return rawBytes
+        val ratio = maxDim.toFloat() / maxOf(original.width, original.height).coerceAtLeast(1)
+        val scaled = if (ratio < 1f) {
+            Bitmap.createScaledBitmap(
+                original,
+                (original.width * ratio).roundToInt().coerceAtLeast(1),
+                (original.height * ratio).roundToInt().coerceAtLeast(1),
+                true
+            )
+        } else {
+            original
+        }
+        val out = ByteArrayOutputStream().use { bos ->
+            scaled.compress(Bitmap.CompressFormat.JPEG, 90, bos)
+            bos.toByteArray()
+        }
+        if (scaled !== original) scaled.recycle()
+        original.recycle()
+        return out
+    }
+
+    fun resizePhoto(photoId: String, scaleFactor: Float) {
+        val page = _uiState.value.activePage ?: return
+        val updated = page.copy(
+            photos = page.photos.map { p ->
+                if (p.id == photoId) {
+                    val newW = (p.width * scaleFactor).coerceIn(100f, page.width * 0.96f)
+                    val newH = (newW * (p.height / p.width.coerceAtLeast(1f))).coerceIn(80f, page.height * 0.96f)
+                    val cx = p.x + p.width / 2f
+                    val cy = p.y + p.height / 2f
+                    p.copy(
+                        width = newW,
+                        height = newH,
+                        x = (cx - newW / 2f).coerceIn(0f, page.width - newW),
+                        y = (cy - newH / 2f).coerceIn(0f, page.height - newH)
+                    )
+                } else p
+            }
+        )
+        onPageMutated(updated, pushUndo = true)
+    }
+
+    fun deletePhoto(photoId: String) {
+        val page = _uiState.value.activePage ?: return
+        onPageMutated(page.copy(photos = page.photos.filterNot { it.id == photoId }), pushUndo = true)
+    }
+
+    fun rotatePhoto90(photoId: String) {
+        val page = _uiState.value.activePage ?: return
+        val updated = page.copy(
+            photos = page.photos.map { p ->
+                if (p.id == photoId) p.copy(rotationDeg = (p.rotationDeg + 90f) % 360f) else p
+            }
+        )
+        onPageMutated(updated, pushUndo = true)
+    }
+
+    // -------------------------------------------------------------------------
+    // Region Capture (Crop any area of the page/PDF as a reusable photo)
+    // -------------------------------------------------------------------------
+
+    fun captureRegion(worldRect: RectF) {
+        val page = _uiState.value.activePage ?: return
+        val basePdf = _uiState.value.pdfBaseBitmap
+        _uiState.update { it.copy(isCaptureMode = false) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val scale = (1400f / maxOf(worldRect.width(), worldRect.height()).coerceAtLeast(1f))
+                .coerceIn(1f, 4f)
+            val bmpW = (worldRect.width() * scale).roundToInt().coerceIn(80, 1800)
+            val bmpH = (worldRect.height() * scale).roundToInt().coerceIn(80, 1800)
+            val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+            val c = Canvas(bmp)
+            c.scale(bmpW / worldRect.width(), bmpH / worldRect.height())
+            c.translate(-worldRect.left, -worldRect.top)
+            PaperRenderer.drawPageBackground(c, page, basePdf)
+            PaperRenderer.drawPageElements(c, page, ::loadPhotoBitmap)
+
+            val bytes = ByteArrayOutputStream().use { bos ->
+                bmp.compress(Bitmap.CompressFormat.JPEG, 92, bos)
+                bos.toByteArray()
+            }
+            bmp.recycle()
+            _uiState.update {
+                it.copy(
+                    pendingCapture = PendingRegionCapture(
+                        jpegBytes = bytes,
+                        widthUnits = worldRect.width(),
+                        heightUnits = worldRect.height(),
+                        sourceRect = worldRect
+                    )
+                )
+            }
+        }
+    }
+
+    fun dismissPendingCapture() {
+        _uiState.update { it.copy(pendingCapture = null) }
+    }
+
+    fun insertPendingCaptureOnCurrentPage() {
+        val cap = _uiState.value.pendingCapture ?: return
+        dismissPendingCapture()
+        insertPhotoFromBytes(cap.jpegBytes, "jpg", caption = "Captura")
+    }
+
+    fun insertPendingCaptureOnNewPage() {
+        val cap = _uiState.value.pendingCapture ?: return
+        val tab = _uiState.value.activeTab ?: return
+        dismissPendingCapture()
+        viewModelScope.launch {
+            val fileName = repository.saveAssetBytes(tab.meta.id, "jpg", cap.jpegBytes)
+            val pw = tab.meta.orientation.widthUnits
+            val ph = tab.meta.orientation.heightUnits
+            val scale = min((pw * 0.90f) / cap.widthUnits, (ph * 0.85f) / cap.heightUnits)
+            val w = cap.widthUnits * scale
+            val h = cap.heightUnits * scale
+            val photo = PhotoElement(
+                assetFileName = fileName,
+                x = (pw - w) / 2f,
+                y = (ph - h) / 2f,
+                width = w,
+                height = h,
+                caption = "Captura"
+            )
+            val newPage = NotePage(
+                id = newId(),
+                pageNumber = tab.currentPageIndex + 2,
+                template = PaperTemplate.BLANK,
+                tone = PaperTone.PURE_WHITE,
+                width = pw,
+                height = ph,
+                photos = listOf(photo)
+            )
+            val updatedPages = tab.pages.toMutableList()
+                .apply { add((tab.currentPageIndex + 1).coerceIn(0, size), newPage) }
+                .mapIndexed { i, p -> p.copy(pageNumber = i + 1) }
+            commitPageList(tab.meta.id, updatedPages, tab.currentPageIndex + 1)
+            showToast("Captura añadida en una nueva página.")
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // PDF Import, High-Res Zoomed Tile Rendering & PDF Export
+    // -------------------------------------------------------------------------
+
+    fun importPdf(uri: Uri) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true) }
+            runCatching {
+                val meta = pdfManager.importPdfAsNewNotebook(uri, folderId = _uiState.value.selectedFolderId)
+                refreshLibrary()
+                openNotebook(meta.id)
+                showToast("PDF importado (${meta.pageCount} páginas).")
+            }.onFailure { err ->
+                showToast("Error al importar PDF: ${err.message}")
+            }
+            _uiState.update { it.copy(isLoading = false) }
+        }
+    }
+
+    fun importBundleZip(uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                val meta = withContext(Dispatchers.IO) {
+                    getApplication<Application>().contentResolver.openInputStream(uri)?.use { stream ->
+                        repository.importNotebookBundleZip(stream, createCopyIfExists = true)
+                    } ?: error("No se pudo abrir el archivo .inknotes.zip.")
+                }
+                refreshLibrary()
+                openNotebook(meta.id)
+                showToast("Cuaderno \"${meta.title}\" importado correctamente.")
+            }.onFailure { err ->
+                showToast("Error al importar respaldo: ${err.message}")
+            }
+        }
+    }
+
+    private fun loadPdfBaseForActivePage() {
+        val tab = _uiState.value.activeTab ?: return
+        val page = tab.pages.getOrNull(tab.currentPageIndex) ?: return
+        val pdfIdx = page.pdfPageIndex
+        if (pdfIdx == null) {
+            _uiState.update { it.copy(pdfBaseBitmap = null, pdfTileBitmap = null, pdfTileWorldRect = null) }
+            return
+        }
+        viewModelScope.launch {
+            val bmp = pdfManager.renderBasePageBitmap(tab.meta.id, pdfIdx, maxDimensionPx = 1600)
+            _uiState.update { it.copy(pdfBaseBitmap = bmp, pdfTileBitmap = null, pdfTileWorldRect = null) }
+        }
+    }
+
+    fun onViewportSettled(visibleWorldRect: RectF, currentScale: Float) {
+        val tab = _uiState.value.activeTab ?: return
+        val page = tab.pages.getOrNull(tab.currentPageIndex) ?: return
+        val pdfIdx = page.pdfPageIndex ?: return
+        if (currentScale < 1.75f) {
+            if (_uiState.value.pdfTileBitmap != null) {
+                _uiState.update { it.copy(pdfTileBitmap = null, pdfTileWorldRect = null) }
+            }
+            return
+        }
+        tileJob?.cancel()
+        tileJob = viewModelScope.launch {
+            delay(60L)
+            val result = pdfManager.renderVisiblePdfTile(
+                notebookId = tab.meta.id,
+                pdfPageIndex = pdfIdx,
+                pageWidthUnits = page.width,
+                pageHeightUnits = page.height,
+                visibleWorldLeft = visibleWorldRect.left,
+                visibleWorldTop = visibleWorldRect.top,
+                visibleWorldRight = visibleWorldRect.right,
+                visibleWorldBottom = visibleWorldRect.bottom,
+                outputMaxPx = 1600
+            )
+            if (result != null) {
+                _uiState.update { it.copy(pdfTileBitmap = result.first, pdfTileWorldRect = result.second) }
+            }
+        }
+    }
+
+    fun exportActiveNotebookPdfToStream(outputStream: OutputStream, onDone: (Boolean, String) -> Unit) {
+        val tab = _uiState.value.activeTab ?: return
+        viewModelScope.launch {
+            runCatching {
+                val pages = pdfManager.exportNotebookToPdf(tab.meta.id, outputStream)
+                withContext(Dispatchers.IO) { outputStream.close() }
+                onDone(true, "PDF exportado ($pages páginas).")
+            }.onFailure { err ->
+                runCatching { outputStream.close() }
+                onDone(false, "Error al exportar PDF: ${err.message}")
+            }
+        }
+    }
+
+    suspend fun exportActiveNotebookToShareFile(): File? = withContext(Dispatchers.IO) {
+        val tab = _uiState.value.activeTab ?: return@withContext null
+        val shareDir = File(getApplication<Application>().cacheDir, "shared").apply { mkdirs() }
+        val file = File(shareDir, pdfManager.safeFileName(tab.meta.title, "pdf"))
+        file.outputStream().use { os ->
+            pdfManager.exportNotebookToPdf(tab.meta.id, os)
+        }
+        file
+    }
+
+    // -------------------------------------------------------------------------
+    // Gemini AI Summarization
+    // -------------------------------------------------------------------------
+
+    fun setAiPanelOpen(open: Boolean) {
+        _uiState.update { it.copy(isAiPanelOpen = open, aiError = null) }
+    }
+
+    fun runAiSummary(
+        scope: SummaryScope,
+        rangeStart: Int,
+        rangeEnd: Int,
+        style: SummaryStyle
+    ) {
+        val tab = _uiState.value.activeTab ?: return
+        val settings = _uiState.value.settings
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSummarizing = true, aiError = null, aiResult = null) }
+            runCatching {
+                summarizer.summarizeNotebookPages(
+                    apiKey = settings.geminiApiKey,
+                    model = settings.geminiModel,
+                    notebookId = tab.meta.id,
+                    notebookTitle = tab.meta.title,
+                    pages = tab.pages,
+                    scope = scope,
+                    currentPageIndex = tab.currentPageIndex,
+                    rangeStart1Based = rangeStart,
+                    rangeEnd1Based = rangeEnd,
+                    style = style,
+                    pdfManager = pdfManager
+                )
+            }.onSuccess { result ->
+                _uiState.update { it.copy(isSummarizing = false, aiResult = result) }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isSummarizing = false, aiError = err.message ?: "Error al resumir.") }
+            }
+        }
+    }
+
+    fun insertAiSummaryAsNewPage() {
+        val result = _uiState.value.aiResult ?: return
+        val tab = _uiState.value.activeTab ?: return
+        val pw = tab.meta.orientation.widthUnits
+        val ph = tab.meta.orientation.heightUnits
+        val summaryPage = NotePage(
+            id = newId(),
+            pageNumber = tab.currentPageIndex + 2,
+            template = PaperTemplate.RULED,
+            tone = PaperTone.GOODNOTES_CREAM,
+            width = pw,
+            height = ph,
+            textBoxes = listOf(
+                TextBoxElement(
+                    x = 72f,
+                    y = 70f,
+                    width = pw - 144f,
+                    text = "RESUMEN IA (${result.modelUsed})\n\n${result.text}",
+                    fontSizeSp = 18f,
+                    colorArgb = 0xFF1E293B,
+                    isAiSummary = true
+                )
+            )
+        )
+        val updatedPages = tab.pages.toMutableList()
+            .apply { add((tab.currentPageIndex + 1).coerceIn(0, size), summaryPage) }
+            .mapIndexed { i, p -> p.copy(pageNumber = i + 1) }
+        commitPageList(tab.meta.id, updatedPages, tab.currentPageIndex + 1)
+        _uiState.update { it.copy(isAiPanelOpen = false) }
+        showToast("Resumen IA insertado como nueva página.")
+    }
+
+    fun insertAiSummaryOnCurrentPage() {
+        val result = _uiState.value.aiResult ?: return
+        val page = _uiState.value.activePage ?: return
+        val tb = TextBoxElement(
+            x = 80f,
+            y = 80f,
+            width = (page.width * 0.80f).coerceAtLeast(360f),
+            text = "RESUMEN IA\n\n${result.text}",
+            fontSizeSp = 17f,
+            colorArgb = 0xFF1E293B,
+            isAiSummary = true
+        )
+        upsertTextBox(tb, isNew = true)
+        _uiState.update { it.copy(isAiPanelOpen = false) }
+        showToast("Resumen IA añadido a esta página.")
+    }
+
+    // -------------------------------------------------------------------------
+    // Settings & Google Drive Sync (SAF + Cloud REST API v3)
+    // -------------------------------------------------------------------------
+
+    fun saveSettings(newSettings: AppSettings) {
+        settingsStore.save(newSettings)
+        _uiState.update {
+            it.copy(
+                settings = newSettings,
+                stylusOnlyMode = newSettings.stylusOnlyDefault
+            )
+        }
+        showToast("Ajustes guardados.")
+    }
+
+    fun onDriveFolderLinked(treeUri: Uri) {
+        val name = driveManager.resolveTreeDisplayName(treeUri)
+        settingsStore.updateDriveFolder(treeUri.toString(), name)
+        _uiState.update {
+            it.copy(
+                settings = it.settings.copy(
+                    driveLinkedFolderUri = treeUri.toString(),
+                    driveLinkedFolderName = name
+                )
+            )
+        }
+        showToast("Carpeta vinculada: $name")
+    }
+
+    fun backupActiveToLinkedDriveFolder(alsoExportPdf: Boolean = true) {
+        val tab = _uiState.value.activeTab ?: return
+        val folderUri = _uiState.value.settings.driveLinkedFolderUri
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSyncingDrive = true, driveStatusMessage = null) }
+            runCatching {
+                driveManager.backupToLinkedFolder(folderUri, tab.meta, alsoExportPdf)
+            }.onSuccess { report ->
+                refreshLibrary()
+                _uiState.update { it.copy(isSyncingDrive = false, driveStatusMessage = report.message) }
+                showToast(report.message)
+            }.onFailure { err ->
+                val msg = err.message ?: "Error al respaldar."
+                _uiState.update { it.copy(isSyncingDrive = false, driveStatusMessage = msg) }
+                showToast(msg)
+            }
+        }
+    }
+
+    fun syncActiveToDriveCloud(alsoUploadPdf: Boolean = true) {
+        val tab = _uiState.value.activeTab ?: return
+        val s = _uiState.value.settings
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSyncingDrive = true, driveStatusMessage = null) }
+            runCatching {
+                driveManager.uploadNotebookToCloud(
+                    accessToken = s.driveOAuthAccessToken,
+                    cachedFolderId = s.driveCloudFolderId,
+                    meta = tab.meta,
+                    alsoUploadPdf = alsoUploadPdf
+                )
+            }.onSuccess { (folderId, report) ->
+                settingsStore.updateDriveCloudFolderId(folderId)
+                refreshLibrary()
+                val refreshedMeta = repository.loadNotebookMeta(tab.meta.id)
+                _uiState.update { state ->
+                    state.copy(
+                        settings = state.settings.copy(driveCloudFolderId = folderId),
+                        openTabs = state.openTabs.map { t ->
+                            if (t.meta.id == tab.meta.id && refreshedMeta != null) t.copy(meta = refreshedMeta) else t
+                        },
+                        isSyncingDrive = false,
+                        driveStatusMessage = report.message
+                    )
+                }
+                showToast(report.message)
+            }.onFailure { err ->
+                val msg = err.message ?: "Error al sincronizar con Google Drive."
+                _uiState.update { it.copy(isSyncingDrive = false, driveStatusMessage = msg) }
+                showToast(msg)
+            }
+        }
+    }
+
+    fun refreshDriveCloudFiles() {
+        val s = _uiState.value.settings
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSyncingDrive = true, driveStatusMessage = null) }
+            runCatching {
+                driveManager.listCloudNotebooks(s.driveOAuthAccessToken, s.driveCloudFolderId)
+            }.onSuccess { files ->
+                _uiState.update {
+                    it.copy(
+                        isSyncingDrive = false,
+                        driveFiles = files,
+                        driveStatusMessage = if (files.isEmpty()) "No hay cuadernos aún en \"${GoogleDriveManager.DRIVE_FOLDER_NAME}\"." else null
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isSyncingDrive = false, driveStatusMessage = err.message) }
+            }
+        }
+    }
+
+    fun downloadCloudNotebook(remoteFile: DriveRemoteFile) {
+        val s = _uiState.value.settings
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSyncingDrive = true) }
+            runCatching {
+                driveManager.downloadAndImportBundle(s.driveOAuthAccessToken, remoteFile.id)
+            }.onSuccess { imported ->
+                refreshLibrary()
+                _uiState.update { it.copy(isSyncingDrive = false) }
+                openNotebook(imported.id)
+                showToast("\"${imported.title}\" descargado de Google Drive.")
+            }.onFailure { err ->
+                _uiState.update { it.copy(isSyncingDrive = false, driveStatusMessage = err.message) }
+                showToast("Error al descargar: ${err.message}")
+            }
+        }
+    }
+}

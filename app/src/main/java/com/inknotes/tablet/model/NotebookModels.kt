@@ -1,0 +1,234 @@
+package com.inknotes.tablet.model
+
+import kotlinx.serialization.Serializable
+import java.util.UUID
+
+fun newId(): String = UUID.randomUUID().toString()
+
+@Serializable
+data class FolderItem(
+    val id: String = newId(),
+    val name: String,
+    val colorHex: Long = 0xFF3B82F6,
+    val isFavorite: Boolean = false,
+    val isLocked: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
+enum class CoverStyle(
+    val label: String,
+    val primaryHex: Long,
+    val spineHex: Long,
+    val accentHex: Long,
+    val isDarkText: Boolean = false
+) {
+    CLASSIC_NAVY("Azul Clásico", 0xFF1E3A8A, 0xFF0F2157, 0xFF93C5FD),
+    SAGE_GREEN("Verde Salvia", 0xFF3D6B59, 0xFF28483C, 0xFFA7F3D0),
+    TERRACOTTA("Terracota", 0xFFB85D43, 0xFF883E2B, 0xFFFED7AA),
+    KRAFT_PAPER("Papel Kraft", 0xFFD4B895, 0xFFA68966, 0xFF4A3728, isDarkText = true),
+    LAVENDER("Lavanda", 0xFF6D5BAE, 0xFF4B3D80, 0xFFDDD6FE),
+    CHARCOAL_DARK("Grafito", 0xFF27272A, 0xFF18181B, 0xFFE4E4E7),
+    ROYAL_PURPLE("Púrpura", 0xFF581C87, 0xFF3B0764, 0xFFE9D5FF)
+}
+
+@Serializable
+enum class PaperTemplate(val label: String) {
+    BLANK("Blanco"),
+    RULED("Rayado"),
+    GRID("Cuadrícula"),
+    DOTTED("Puntos"),
+    CORNELL("Cornell"),
+    PLANNER("Planificador")
+}
+
+@Serializable
+enum class PaperTone(
+    val label: String,
+    val backgroundHex: Long,
+    val lineHex: Long,
+    val marginHex: Long,
+    val defaultInkHex: Long
+) {
+    PURE_WHITE(
+        label = "Blanco",
+        backgroundHex = 0xFFFFFFFF,
+        lineHex = 0xFFD9E2EC,
+        marginHex = 0xFFF09A9A,
+        defaultInkHex = 0xFF111827
+    ),
+    GOODNOTES_CREAM(
+        label = "Crema",
+        backgroundHex = 0xFFFDFBF0,
+        lineHex = 0xFFE5DEC4,
+        marginHex = 0xFFE89B9B,
+        defaultInkHex = 0xFF1F2937
+    ),
+    NIGHT_DARK(
+        label = "Oscuro",
+        backgroundHex = 0xFF1E1E24,
+        lineHex = 0xFF343440,
+        marginHex = 0xFF7B4A58,
+        defaultInkHex = 0xFFF3F4F6
+    )
+}
+
+@Serializable
+enum class PageOrientation(
+    val label: String,
+    val widthUnits: Float,
+    val heightUnits: Float
+) {
+    PORTRAIT("Vertical", 1000f, 1414f),
+    LANDSCAPE("Horizontal", 1414f, 1000f)
+}
+
+@Serializable
+data class NotebookMeta(
+    val id: String = newId(),
+    val title: String,
+    val folderId: String? = null,
+    val isFavorite: Boolean = false,
+    val isLocked: Boolean = false,
+    val coverStyle: CoverStyle = CoverStyle.CLASSIC_NAVY,
+    val defaultTemplate: PaperTemplate = PaperTemplate.RULED,
+    val defaultTone: PaperTone = PaperTone.GOODNOTES_CREAM,
+    val orientation: PageOrientation = PageOrientation.PORTRAIT,
+    val pageCount: Int = 1,
+    val hasSourcePdf: Boolean = false,
+    val sourcePdfName: String? = null,
+    val driveFileId: String? = null,
+    val drivePdfFileId: String? = null,
+    val lastSyncedAt: Long? = null,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
+data class LibraryIndex(
+    val folders: List<FolderItem> = emptyList(),
+    val notebooks: List<NotebookMeta> = emptyList()
+)
+
+@Serializable
+enum class PenTool(val label: String) {
+    FOUNTAIN_PEN("Pluma"),
+    BALLPOINT_PEN("Bolígrafo"),
+    BRUSH_PEN("Pincel"),
+    HIGHLIGHTER("Subrayador"),
+    ERASER_STROKE("Borrador de trazo"),
+    ERASER_AREA("Borrador por zona"),
+    SHAPES("Formas"),
+    LASSO("Lazo"),
+    TEXT_BOX("Texto"),
+    LASER_POINTER("Láser")
+}
+
+@Serializable
+enum class ShapeKind(val label: String) {
+    LINE("Línea"),
+    RECTANGLE("Rectángulo"),
+    OVAL("Elipse"),
+    ARROW("Flecha")
+}
+
+@Serializable
+data class StrokePoint(
+    val x: Float,
+    val y: Float,
+    val pressure: Float = 0.5f,
+    val tilt: Float = 0f,
+    val timestampDeltaMs: Int = 0
+)
+
+@Serializable
+data class InkStroke(
+    val id: String = newId(),
+    val tool: PenTool = PenTool.FOUNTAIN_PEN,
+    val colorArgb: Long = 0xFF111827,
+    val baseWidth: Float = 4.0f,
+    val isHighlighter: Boolean = false,
+    val points: List<StrokePoint> = emptyList()
+)
+
+@Serializable
+data class ShapeElement(
+    val id: String = newId(),
+    val kind: ShapeKind,
+    val startX: Float,
+    val startY: Float,
+    val endX: Float,
+    val endY: Float,
+    val colorArgb: Long = 0xFF1B4FD8,
+    val strokeWidth: Float = 4.0f
+)
+
+@Serializable
+data class TextBoxElement(
+    val id: String = newId(),
+    val x: Float,
+    val y: Float,
+    val width: Float = 420f,
+    val text: String,
+    val fontSizeSp: Float = 22f,
+    val colorArgb: Long = 0xFF111827,
+    val isAiSummary: Boolean = false
+)
+
+@Serializable
+data class PhotoElement(
+    val id: String = newId(),
+    val assetFileName: String,
+    val x: Float,
+    val y: Float,
+    val width: Float,
+    val height: Float,
+    val rotationDeg: Float = 0f,
+    val caption: String = ""
+)
+
+@Serializable
+data class NotePage(
+    val id: String = newId(),
+    val pageNumber: Int,
+    val template: PaperTemplate = PaperTemplate.RULED,
+    val tone: PaperTone = PaperTone.GOODNOTES_CREAM,
+    val width: Float = 1000f,
+    val height: Float = 1414f,
+    val pdfPageIndex: Int? = null,
+    val strokes: List<InkStroke> = emptyList(),
+    val shapes: List<ShapeElement> = emptyList(),
+    val textBoxes: List<TextBoxElement> = emptyList(),
+    val photos: List<PhotoElement> = emptyList()
+)
+
+@Serializable
+data class NotebookBundleManifest(
+    val formatVersion: Int = 1,
+    val exportedAt: Long = System.currentTimeMillis(),
+    val meta: NotebookMeta,
+    val pageIds: List<String>
+)
+
+data class UndoSnapshot(
+    val strokes: List<InkStroke>,
+    val shapes: List<ShapeElement>,
+    val textBoxes: List<TextBoxElement>,
+    val photos: List<PhotoElement>
+) {
+    companion object {
+        fun from(page: NotePage) = UndoSnapshot(
+            strokes = page.strokes,
+            shapes = page.shapes,
+            textBoxes = page.textBoxes,
+            photos = page.photos
+        )
+    }
+
+    fun applyTo(page: NotePage): NotePage = page.copy(
+        strokes = strokes,
+        shapes = shapes,
+        textBoxes = textBoxes,
+        photos = photos
+    )
+}

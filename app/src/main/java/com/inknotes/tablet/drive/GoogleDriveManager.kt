@@ -6,6 +6,7 @@ import androidx.documentfile.provider.DocumentFile
 import com.inknotes.tablet.data.NotebookRepository
 import com.inknotes.tablet.model.NotebookMeta
 import com.inknotes.tablet.pdf.PdfImportExportManager
+import com.inknotes.tablet.security.NetworkGuard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -15,7 +16,6 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
-import java.util.concurrent.TimeUnit
 
 data class DriveRemoteFile(
     val id: String,
@@ -46,11 +46,11 @@ class GoogleDriveManager(
     private val context: Context,
     private val repository: NotebookRepository,
     private val pdfManager: PdfImportExportManager,
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(90, TimeUnit.SECONDS)
-        .writeTimeout(90, TimeUnit.SECONDS)
-        .build()
+    private val httpClient: OkHttpClient = NetworkGuard.buildHardenedHttpClient(
+        connectTimeoutSec = 20,
+        readTimeoutSec = 90,
+        writeTimeoutSec = 90
+    )
 ) {
     companion object {
         const val DRIVE_FOLDER_NAME = "InkNotes Cuadernos"
@@ -72,7 +72,8 @@ class GoogleDriveManager(
     suspend fun backupToLinkedFolder(
         treeUriString: String,
         meta: NotebookMeta,
-        alsoExportPdf: Boolean = true
+        alsoExportPdf: Boolean = true,
+        backupPassphrase: String? = null
     ): DriveSyncReport = withContext(Dispatchers.IO) {
         require(treeUriString.isNotBlank()) { "Primero vincula una carpeta de Google Drive." }
         val treeUri = Uri.parse(treeUriString)
@@ -81,7 +82,7 @@ class GoogleDriveManager(
 
         val bundleName = pdfManager.safeFileName(meta.title, BUNDLE_EXTENSION)
         writeOrReplaceDoc(rootDoc, bundleName, BUNDLE_MIME) { os ->
-            repository.exportNotebookBundleZip(meta.id, os)
+            repository.exportNotebookBundleZip(meta.id, os, backupPassphrase)
         }
 
         if (alsoExportPdf) {
@@ -170,13 +171,14 @@ class GoogleDriveManager(
         accessToken: String,
         cachedFolderId: String,
         meta: NotebookMeta,
-        alsoUploadPdf: Boolean = true
+        alsoUploadPdf: Boolean = true,
+        backupPassphrase: String? = null
     ): Pair<String, DriveSyncReport> = withContext(Dispatchers.IO) {
         val token = cleanToken(accessToken)
         val folderId = ensureCloudFolder(token, cachedFolderId)
 
         val bundleBytes = ByteArrayOutputStream().use { bos ->
-            repository.exportNotebookBundleZip(meta.id, bos)
+            repository.exportNotebookBundleZip(meta.id, bos, backupPassphrase)
             bos.toByteArray()
         }
         val bundleName = pdfManager.safeFileName(meta.title, BUNDLE_EXTENSION)
@@ -314,7 +316,11 @@ class GoogleDriveManager(
             }
         }
 
-    suspend fun downloadAndImportBundle(accessToken: String, remoteFileId: String): NotebookMeta =
+    suspend fun downloadAndImportBundle(
+        accessToken: String,
+        remoteFileId: String,
+        backupPassphrase: String? = null
+    ): NotebookMeta =
         withContext(Dispatchers.IO) {
             val token = cleanToken(accessToken)
             val req = Request.Builder()
@@ -328,7 +334,7 @@ class GoogleDriveManager(
                 }
                 val stream = resp.body?.byteStream()
                     ?: throw IllegalStateException("La descarga de Google Drive vino vacía.")
-                repository.importNotebookBundleZip(stream, createCopyIfExists = true)
+                repository.importNotebookBundleZip(stream, createCopyIfExists = true, backupPassphrase = backupPassphrase)
             }
         }
 

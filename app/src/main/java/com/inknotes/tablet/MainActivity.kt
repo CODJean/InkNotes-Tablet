@@ -7,6 +7,7 @@ import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
@@ -26,17 +27,25 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.FileProvider
 import androidx.fragment.app.FragmentActivity
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.auth.api.signin.GoogleSignIn
+import com.google.android.gms.common.api.ApiException
+import com.inknotes.tablet.auth.AuthorizationOutcome
+import com.inknotes.tablet.auth.GoogleAuthManager
 import com.inknotes.tablet.canvas.InkCanvasView
 import com.inknotes.tablet.model.FolderItem
 import com.inknotes.tablet.model.PhotoElement
 import com.inknotes.tablet.model.TextBoxElement
 import com.inknotes.tablet.security.AppSecurityManager
+import com.inknotes.tablet.security.DeviceSecurityAuditor
+import com.inknotes.tablet.security.UriSecurityValidator
 import com.inknotes.tablet.ui.AppViewModel
 import com.inknotes.tablet.ui.dialogs.AddPageDialog
 import com.inknotes.tablet.ui.dialogs.AiSummaryPanel
 import com.inknotes.tablet.ui.dialogs.AppLockOverlay
 import com.inknotes.tablet.ui.dialogs.CreateFolderDialog
 import com.inknotes.tablet.ui.dialogs.DriveSyncDialog
+import com.inknotes.tablet.ui.dialogs.GoogleAccountDialog
 import com.inknotes.tablet.ui.dialogs.NewNotebookDialog
 import com.inknotes.tablet.ui.dialogs.PageThumbnailsDialog
 import com.inknotes.tablet.ui.dialogs.PhotoActionDialog
@@ -65,7 +74,19 @@ class MainActivity : FragmentActivity() {
         enableEdgeToEdge()
 
         if (intent?.action == Intent.ACTION_VIEW && intent.data != null) {
-            intent.data?.let { viewModel.importPdf(it) }
+            val incoming = intent.data!!
+            when {
+                incoming.scheme.equals("inknotes", ignoreCase = true) &&
+                    incoming.host.equals("notion-callback", ignoreCase = true) -> {
+                    viewModel.showToast("Callback de Notion recibido. Completa el vínculo en la pestaña Notion.")
+                }
+                UriSecurityValidator.validateExternalContentUri(this, incoming) -> {
+                    viewModel.importPdf(incoming)
+                }
+                else -> {
+                    viewModel.showToast("Archivo bloqueado por seguridad: solo se permiten PDFs externos válidos (content://).")
+                }
+            }
         }
 
         setContent {
@@ -74,6 +95,9 @@ class MainActivity : FragmentActivity() {
                 val snackbarHostState = remember { SnackbarHostState() }
                 val scope = rememberCoroutineScope()
                 val biometricReady = remember { AppSecurityManager.canUseBiometrics(this@MainActivity) }
+                val securityAudit = remember {
+                    DeviceSecurityAuditor.audit(this@MainActivity, viewModel.repository.isHardwareVaultActive)
+                }
 
                 // Apply or clear FLAG_SECURE dynamically according to Security Settings
                 LaunchedEffect(state.settings.blockScreenshots) {
@@ -92,7 +116,10 @@ class MainActivity : FragmentActivity() {
                 var showCreateFolderDialog by remember { mutableStateOf(false) }
                 var showSettingsDialog by remember { mutableStateOf(false) }
                 var showSecurityDialog by remember { mutableStateOf(false) }
+                var showGoogleAccountDialog by remember { mutableStateOf(false) }
                 var showDriveSyncDialog by remember { mutableStateOf(false) }
+                var pendingGoogleEmail by remember { mutableStateOf("") }
+                var pendingGoogleName by remember { mutableStateOf("") }
                 var showThumbnailsDialog by remember { mutableStateOf(false) }
                 var showAddPageDialog by remember { mutableStateOf(false) }
                 var pendingTextBoxRequest by remember { mutableStateOf<Triple<Float, Float, TextBoxElement?>?>(null) }
@@ -177,6 +204,68 @@ class MainActivity : FragmentActivity() {
                     contract = ActivityResultContracts.PickVisualMedia()
                 ) { uri: Uri? ->
                     if (uri != null) viewModel.insertPhotoFromUri(uri)
+                }
+
+                val googleAuthConsentLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.StartIntentSenderForResult()
+                ) { result ->
+                    if (result.resultCode == RESULT_OK && result.data != null) {
+                        runCatching {
+                            val authResult = Identity.getAuthorizationClient(this@MainActivity)
+                                .getAuthorizationResultFromIntent(result.data)
+                            viewModel.onGoogleAccountConnected(
+                                email = pendingGoogleEmail.ifBlank { "Cuenta Google" },
+                                displayName = pendingGoogleName,
+                                accessToken = authResult.accessToken
+                            )
+                        }.onFailure { err ->
+                            viewModel.showToast("Error al autorizar permisos de Google: ${err.message}")
+                        }
+                    } else {
+                        viewModel.showToast("Permisos de Google no concedidos.")
+                    }
+                }
+
+                val googleSignInLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.StartActivityForResult()
+                ) { result ->
+                    runCatching {
+                        val task = GoogleSignIn.getSignedInAccountFromIntent(result.data)
+                        val account = task.getResult(ApiException::class.java)
+                        val email = account.email.orEmpty()
+                        val displayName = account.displayName.orEmpty()
+                        pendingGoogleEmail = email
+                        pendingGoogleName = displayName
+                        viewModel.onGoogleAccountConnected(email, displayName, null)
+                        scope.launch {
+                            when (val auth = GoogleAuthManager.authorizeScopes(this@MainActivity, includeAiScope = true)) {
+                                is AuthorizationOutcome.ImmediateToken ->
+                                    viewModel.onGoogleAccountConnected(email, displayName, auth.accessToken)
+                                is AuthorizationOutcome.NeedsConsent ->
+                                    googleAuthConsentLauncher.launch(IntentSenderRequest.Builder(auth.intentSender).build())
+                                is AuthorizationOutcome.Error ->
+                                    viewModel.showToast(auth.messageEs)
+                            }
+                        }
+                    }.onFailure { err ->
+                        val api = err as? ApiException
+                        if (api?.statusCode == 10) {
+                            viewModel.showToast(
+                                "Google Sign-In requiere registrar OAuth en Google Cloud (paquete $packageName, SHA-1 ${securityAudit.apkSha1Fingerprint}). Mientras tanto puedes usar la Carpeta Directa de Drive o una API Key opcional."
+                            )
+                            showGoogleAccountDialog = true
+                        } else if (api?.statusCode != 12501) {
+                            viewModel.showToast("No se pudo iniciar sesión con Google: ${err.message}")
+                        }
+                    }
+                }
+
+                fun startGoogleSignIn() {
+                    runCatching {
+                        googleSignInLauncher.launch(GoogleAuthManager.buildSignInIntent(this@MainActivity, includeAiScope = true))
+                    }.onFailure {
+                        viewModel.showToast("Google Play Services no disponible en este dispositivo: ${it.message}")
+                    }
                 }
 
                 fun launchCameraCapture() {
@@ -302,6 +391,13 @@ class MainActivity : FragmentActivity() {
                                 },
                                 onRequestSharePdf = ::shareActivePdf,
                                 onRequestDriveSync = { showDriveSyncDialog = true },
+                                onRequestNotionSync = {
+                                    state.activeTab?.meta?.let { viewModel.syncNotebookToNotion(it) }
+                                },
+                                onToggleNotebookNotionAutoSync = {
+                                    state.activeTab?.meta?.let { viewModel.toggleNotebookNotionAutoSync(it) }
+                                },
+                                onOpenGoogleAccount = { showGoogleAccountDialog = true },
                                 onOpenSettings = { showSettingsDialog = true },
                                 onPageMutated = viewModel::onPageMutated,
                                 onZoomChanged = viewModel::onZoomChanged,
@@ -320,6 +416,7 @@ class MainActivity : FragmentActivity() {
                                         onRunSummary = viewModel::runAiSummary,
                                         onInsertAsNewPage = viewModel::insertAiSummaryAsNewPage,
                                         onInsertOnCurrentPage = viewModel::insertAiSummaryOnCurrentPage,
+                                        onSignInWithGoogle = ::startGoogleSignIn,
                                         onOpenSettings = { showSettingsDialog = true }
                                     )
                                 }
@@ -371,10 +468,17 @@ class MainActivity : FragmentActivity() {
                                     importBundleLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
                                 },
                                 onRequestLinkDriveFolder = { linkDriveFolderLauncher.launch(null) },
+                                onOpenGoogleAccount = { showGoogleAccountDialog = true },
                                 onOpenSecurity = { showSecurityDialog = true },
                                 onOpenSettings = { showSettingsDialog = true },
                                 onRefreshDriveCloud = viewModel::refreshDriveCloudFiles,
-                                onDownloadCloudFile = viewModel::downloadCloudNotebook
+                                onDownloadCloudFile = viewModel::downloadCloudNotebook,
+                                onUpdateNotionConfig = viewModel::updateNotionConfig,
+                                onVerifyNotionAndLoadTargets = viewModel::verifyNotionAndLoadTargets,
+                                onSelectNotionTarget = viewModel::selectNotionTarget,
+                                onDisconnectNotion = viewModel::disconnectNotion,
+                                onToggleNotebookNotionAutoSync = viewModel::toggleNotebookNotionAutoSync,
+                                onSyncNotebookToNotion = { meta -> viewModel.syncNotebookToNotion(meta) }
                             )
                         }
                     }
@@ -401,9 +505,25 @@ class MainActivity : FragmentActivity() {
                     SecuritySettingsDialog(
                         settings = state.settings,
                         canUseBiometrics = biometricReady,
+                        auditReport = securityAudit,
                         onDismiss = { showSecurityDialog = false },
                         onSave = viewModel::saveSecuritySettings,
+                        onSaveE2eeBackup = viewModel::saveE2eeBackupSettings,
+                        onEmergencyWipeSessions = viewModel::emergencyWipeAllCloudSessions,
                         onDisablePin = viewModel::disablePinAndLock
+                    )
+                }
+
+                if (showGoogleAccountDialog) {
+                    GoogleAccountDialog(
+                        state = state,
+                        apkSha1 = securityAudit.apkSha1Fingerprint,
+                        packageName = packageName,
+                        onDismiss = { showGoogleAccountDialog = false },
+                        onSignInWithGoogle = ::startGoogleSignIn,
+                        onSignOutGoogle = viewModel::signOutGoogleAccount,
+                        onLinkDriveFolder = { linkDriveFolderLauncher.launch(null) },
+                        onOpenAdvancedSettings = { showSettingsDialog = true }
                     )
                 }
 

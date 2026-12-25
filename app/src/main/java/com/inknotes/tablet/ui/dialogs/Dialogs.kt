@@ -91,6 +91,7 @@ fun AiSummaryPanel(
     onRunSummary: (SummaryScope, Int, Int, SummaryStyle) -> Unit,
     onInsertAsNewPage: () -> Unit,
     onInsertOnCurrentPage: () -> Unit,
+    onSignInWithGoogle: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val tab = state.activeTab ?: return
@@ -119,18 +120,20 @@ fun AiSummaryPanel(
             IconButton(onClick = onClose) { Icon(Icons.Rounded.Close, contentDescription = "Cerrar") }
         }
 
-        if (state.settings.geminiApiKey.isBlank()) {
-            Surface(color = Color(0xFFFEF3C7), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    Text("Falta API Key de Gemini", fontWeight = FontWeight.Bold, color = Color(0xFF92400E))
-                    Spacer(Modifier.height(4.dp))
+        if (!state.settings.hasAiCredentials) {
+            Surface(color = Color(0xFFEEF2FF), shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Conecta tu cuenta Google", fontWeight = FontWeight.Bold, color = Color(0xFF1E3A8A))
                     Text(
-                        "Añade tu clave gratuita de Google AI Studio en Ajustes para resumir PDFs (incluso escaneados).",
+                        "Inicia sesión con Google en 1 toque para resumir PDFs con Gemini sin copiar claves técnicas.",
                         fontSize = 12.sp,
-                        color = Color(0xFF78350F)
+                        color = Color(0xFF3730A3)
                     )
+                    Button(onClick = onSignInWithGoogle, modifier = Modifier.fillMaxWidth()) {
+                        Text("Iniciar sesión con Google")
+                    }
                     TextButton(onClick = onOpenSettings) {
-                        Text("Abrir Ajustes")
+                        Text("Usar API Key manual (opcional)")
                     }
                 }
             }

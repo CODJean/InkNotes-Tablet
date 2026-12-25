@@ -14,12 +14,16 @@ import com.inknotes.tablet.model.PenTool
 import com.inknotes.tablet.model.StrokePoint
 import com.inknotes.tablet.model.TextBoxElement
 import com.inknotes.tablet.model.newId
+import com.inknotes.tablet.security.ByteCipher
+import com.inknotes.tablet.security.VaultCryptoManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
@@ -27,7 +31,12 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
-class NotebookRepository(private val rootDir: File) {
+class NotebookRepository(
+    private val rootDir: File,
+    private val cipher: ByteCipher = VaultCryptoManager.defaultCipher()
+) {
+
+    val isHardwareVaultActive: Boolean get() = cipher.isHardwareBacked()
 
     val json = Json {
         prettyPrint = false
@@ -50,17 +59,27 @@ class NotebookRepository(private val rootDir: File) {
     fun sourcePdfFile(notebookId: String): File = File(notebookDir(notebookId), "source.pdf")
     fun assetFile(notebookId: String, fileName: String): File = File(assetsDir(notebookId), fileName)
 
-    private fun atomicWriteText(target: File, content: String) {
+    private fun atomicWriteBytes(target: File, rawBytes: ByteArray) {
         target.parentFile?.mkdirs()
+        val encrypted = cipher.encrypt(rawBytes)
         val tmp = File(target.parentFile, "${target.name}.tmp")
-        tmp.writeText(content, Charsets.UTF_8)
+        tmp.writeBytes(encrypted)
         if (target.exists() && !tmp.renameTo(target)) {
-            target.writeText(content, Charsets.UTF_8)
+            target.writeBytes(encrypted)
             tmp.delete()
         } else if (!target.exists() && !tmp.renameTo(target)) {
-            target.writeText(content, Charsets.UTF_8)
+            target.writeBytes(encrypted)
             tmp.delete()
         }
+    }
+
+    private fun atomicWriteText(target: File, content: String) {
+        atomicWriteBytes(target, content.toByteArray(Charsets.UTF_8))
+    }
+
+    private fun readDecryptedText(file: File): String {
+        val raw = file.readBytes()
+        return VaultCryptoManager.decryptOrPlaintext(cipher, raw).toString(Charsets.UTF_8)
     }
 
     suspend fun loadLibraryIndex(): LibraryIndex = withContext(Dispatchers.IO) {
@@ -70,7 +89,7 @@ class NotebookRepository(private val rootDir: File) {
             return@withContext empty
         }
         runCatching {
-            json.decodeFromString<LibraryIndex>(indexFile.readText(Charsets.UTF_8))
+            json.decodeFromString<LibraryIndex>(readDecryptedText(indexFile))
         }.getOrElse {
             LibraryIndex()
         }
@@ -338,13 +357,13 @@ class NotebookRepository(private val rootDir: File) {
     suspend fun loadNotebookMeta(notebookId: String): NotebookMeta? = withContext(Dispatchers.IO) {
         val file = metaFile(notebookId)
         if (!file.exists()) return@withContext null
-        runCatching { json.decodeFromString<NotebookMeta>(file.readText(Charsets.UTF_8)) }.getOrNull()
+        runCatching { json.decodeFromString<NotebookMeta>(readDecryptedText(file)) }.getOrNull()
     }
 
     suspend fun loadPages(notebookId: String): List<NotePage> = withContext(Dispatchers.IO) {
         val orderFile = pageOrderFile(notebookId)
         val orderedIds = if (orderFile.exists()) {
-            runCatching { json.decodeFromString<List<String>>(orderFile.readText(Charsets.UTF_8)) }
+            runCatching { json.decodeFromString<List<String>>(readDecryptedText(orderFile)) }
                 .getOrDefault(emptyList())
         } else {
             emptyList()
@@ -354,7 +373,7 @@ class NotebookRepository(private val rootDir: File) {
             orderedIds.forEachIndexed { idx, pid ->
                 val f = pageFile(notebookId, pid)
                 if (f.exists()) {
-                    runCatching { json.decodeFromString<NotePage>(f.readText(Charsets.UTF_8)) }
+                    runCatching { json.decodeFromString<NotePage>(readDecryptedText(f)) }
                         .getOrNull()?.let { loaded.add(it.copy(pageNumber = idx + 1)) }
                 }
             }
@@ -364,7 +383,7 @@ class NotebookRepository(private val rootDir: File) {
                 f.isFile && f.name.startsWith("page_") && f.name.endsWith(".json")
             }?.sortedBy { it.name }.orEmpty()
             allFiles.forEachIndexed { idx, f ->
-                runCatching { json.decodeFromString<NotePage>(f.readText(Charsets.UTF_8)) }
+                runCatching { json.decodeFromString<NotePage>(readDecryptedText(f)) }
                     .getOrNull()?.let { loaded.add(it.copy(pageNumber = idx + 1)) }
             }
             if (loaded.isNotEmpty()) {
@@ -409,25 +428,38 @@ class NotebookRepository(private val rootDir: File) {
         withContext(Dispatchers.IO) {
             val fileName = "img_${newId()}.$extension"
             val target = assetFile(notebookId, fileName)
-            target.parentFile?.mkdirs()
-            target.writeBytes(bytes)
+            atomicWriteBytes(target, bytes)
             fileName
         }
 
+    fun readAssetBytes(notebookId: String, fileName: String): ByteArray? {
+        val f = assetFile(notebookId, fileName)
+        if (!f.exists()) return null
+        return runCatching {
+            VaultCryptoManager.decryptOrPlaintext(cipher, f.readBytes())
+        }.getOrNull()
+    }
+
     /**
-     * Packages an entire notebook (manifest, metadata, pages, assets, optional source.pdf)
+     * Packages an entire notebook (manifest, metadata, pages, decrypted portable assets, optional source.pdf)
      * into a single `.inknotes.zip` archive suitable for Google Drive sync or backup.
+     * When [backupPassphrase] is non-blank, wraps the entire ZIP inside an **INKE2E1** AES-256-GCM
+     * envelope derived via PBKDF2-HMAC-SHA256 (120,000 iterations) for true zero-knowledge E2EE cloud backups.
      */
-    suspend fun exportNotebookBundleZip(notebookId: String, outputStream: OutputStream) =
-        withContext(Dispatchers.IO) {
-            val meta = loadNotebookMeta(notebookId)
-                ?: throw IllegalStateException("Cuaderno no encontrado: $notebookId")
-            val pages = loadPages(notebookId)
-            val manifest = NotebookBundleManifest(
-                meta = meta,
-                pageIds = pages.map { it.id }
-            )
-            ZipOutputStream(BufferedOutputStream(outputStream)).use { zos ->
+    suspend fun exportNotebookBundleZip(
+        notebookId: String,
+        outputStream: OutputStream,
+        backupPassphrase: String? = null
+    ) = withContext(Dispatchers.IO) {
+        val meta = loadNotebookMeta(notebookId)
+            ?: throw IllegalStateException("Cuaderno no encontrado: $notebookId")
+        val pages = loadPages(notebookId)
+        val manifest = NotebookBundleManifest(
+            meta = meta,
+            pageIds = pages.map { it.id }
+        )
+        val rawZipBytes = ByteArrayOutputStream().use { bos ->
+            ZipOutputStream(BufferedOutputStream(bos)).use { zos ->
                 fun putBytes(entryName: String, bytes: ByteArray) {
                     val entry = ZipEntry(entryName)
                     zos.putNextEntry(entry)
@@ -459,19 +491,41 @@ class NotebookRepository(private val rootDir: File) {
                 }
 
                 assetsDir(notebookId).listFiles()?.filter { it.isFile }?.forEach { asset ->
-                    putFile("assets/${asset.name}", asset)
+                    val plainAsset = readAssetBytes(notebookId, asset.name) ?: return@forEach
+                    putBytes("assets/${asset.name}", plainAsset)
                 }
             }
+            bos.toByteArray()
         }
 
+        val finalBytes = if (!backupPassphrase.isNullOrBlank()) {
+            VaultCryptoManager.encryptWithPassphrase(rawZipBytes, backupPassphrase)
+        } else {
+            rawZipBytes
+        }
+        outputStream.write(finalBytes)
+        outputStream.flush()
+    }
+
     /**
-     * Imports a `.inknotes.zip` bundle into local storage, assigning a fresh notebook ID
-     * if [createCopyIfExists] is true so imports never silently overwrite existing work.
+     * Imports a `.inknotes.zip` bundle (supporting both plain and `"INKE2E1"` E2EE backups)
+     * and encrypts every stored JSON & asset on disk with the local Android Keystore AES-256-GCM key.
      */
     suspend fun importNotebookBundleZip(
         inputStream: InputStream,
-        createCopyIfExists: Boolean = true
+        createCopyIfExists: Boolean = true,
+        backupPassphrase: String? = null
     ): NotebookMeta = withContext(Dispatchers.IO) {
+        val rawInput = inputStream.readBytes()
+        val zipBytes = if (VaultCryptoManager.isPassphraseEncrypted(rawInput)) {
+            require(!backupPassphrase.isNullOrBlank()) {
+                "Este respaldo está cifrado (E2EE). Configura tu contraseña E2EE en Seguridad."
+            }
+            VaultCryptoManager.decryptWithPassphrase(rawInput, backupPassphrase)
+        } else {
+            rawInput
+        }
+
         val stagingDir = File(rootDir, "import_staging_${newId()}").apply { mkdirs() }
         val canonicalRoot = stagingDir.canonicalPath + File.separator
         val maxEntries = 2000
@@ -481,7 +535,7 @@ class NotebookRepository(private val rootDir: File) {
         var totalBytes = 0L
 
         try {
-            ZipInputStream(BufferedInputStream(inputStream)).use { zis ->
+            ZipInputStream(BufferedInputStream(ByteArrayInputStream(zipBytes))).use { zis ->
                 var entry = zis.nextEntry
                 while (entry != null) {
                     entryCount++
@@ -527,13 +581,26 @@ class NotebookRepository(private val rootDir: File) {
             targetDir.deleteRecursively()
             targetDir.mkdirs()
 
-            stagingDir.copyRecursively(targetDir, overwrite = true)
-            File(targetDir, "manifest.json").delete()
+            // Re-encrypt metadata, page order, pages, and image assets with the local hardware vault key
+            val pdfSrc = File(stagingDir, "source.pdf")
+            if (pdfSrc.exists()) {
+                pdfSrc.copyTo(sourcePdfFile(finalId), overwrite = true)
+            }
+            val orderSrc = File(stagingDir, "page_order.json")
+            if (orderSrc.exists()) {
+                atomicWriteBytes(pageOrderFile(finalId), orderSrc.readBytes())
+            }
+            File(stagingDir, "pages").listFiles()?.filter { it.isFile }?.forEach { pf ->
+                atomicWriteBytes(File(pagesDir(finalId), pf.name), pf.readBytes())
+            }
+            File(stagingDir, "assets").listFiles()?.filter { it.isFile }?.forEach { af ->
+                atomicWriteBytes(File(assetsDir(finalId), af.name), af.readBytes())
+            }
 
             val updatedMeta = importedMeta.copy(
                 id = finalId,
                 title = finalTitle,
-                hasSourcePdf = File(targetDir, "source.pdf").exists(),
+                hasSourcePdf = sourcePdfFile(finalId).exists(),
                 updatedAt = System.currentTimeMillis()
             )
             writeNotebookMetaInternal(updatedMeta)

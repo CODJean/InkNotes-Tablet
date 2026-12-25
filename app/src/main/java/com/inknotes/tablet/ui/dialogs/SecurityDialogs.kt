@@ -53,12 +53,15 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.inknotes.tablet.data.AppSettings
 import com.inknotes.tablet.security.AppSecurityManager
+import com.inknotes.tablet.security.DeviceSecurityReport
 import com.inknotes.tablet.ui.theme.InkPrimary
+import com.inknotes.tablet.ui.theme.InkSuccess
 
 @Composable
 fun SecuritySettingsDialog(
     settings: AppSettings,
     canUseBiometrics: Boolean,
+    auditReport: DeviceSecurityReport,
     onDismiss: () -> Unit,
     onSave: (
         appLockEnabled: Boolean,
@@ -67,6 +70,8 @@ fun SecuritySettingsDialog(
         blockScreenshots: Boolean,
         autoLockImmediately: Boolean
     ) -> Unit,
+    onSaveE2eeBackup: (enabled: Boolean, passphrase: String) -> Unit,
+    onEmergencyWipeSessions: () -> Unit,
     onDisablePin: () -> Unit
 ) {
     var appLockEnabled by remember { mutableStateOf(settings.appLockEnabled) }
@@ -75,6 +80,8 @@ fun SecuritySettingsDialog(
     var biometricEnabled by remember { mutableStateOf(settings.biometricUnlockEnabled) }
     var blockScreenshots by remember { mutableStateOf(settings.blockScreenshots) }
     var autoLock by remember { mutableStateOf(settings.autoLockImmediately) }
+    var e2eeEnabled by remember { mutableStateOf(settings.e2eeBackupEnabled) }
+    var e2eePass by remember { mutableStateOf(settings.e2eeBackupPassphrase) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     Dialog(onDismissRequest = onDismiss) {
@@ -183,6 +190,64 @@ fun SecuritySettingsDialog(
                     Switch(checked = autoLock, onCheckedChange = { autoLock = it })
                 }
 
+                HorizontalDivider()
+
+                // Anti-Hack Vault & E2EE Cloud Backup Status Panel
+                Text("Blindaje antihackeo y cifrado", fontWeight = FontWeight.Bold, color = InkPrimary)
+                Surface(
+                    color = if (auditReport.isRootIndicatorDetected) Color(0xFFFEF3C7) else Color(0xFFECFDF5),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            if (auditReport.isHardwareVaultActive) "✓ Bóveda local AES-256-GCM (Android Keystore hardware)"
+                            else "✓ Cifrado local AES-256-GCM activo",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFF065F46)
+                        )
+                        Text(
+                            "✓ Red blindada TLS 1.2/1.3 + lista blanca HTTPS (sin claves en URL)\n" +
+                                "✓ Permiso mínimo Google Drive (drive.file)\n" +
+                                (if (auditReport.isRootIndicatorDetected) "⚠ " else "✓ ") + auditReport.summaryMessageEs,
+                            fontSize = 11.sp,
+                            color = if (auditReport.isRootIndicatorDetected) Color(0xFF92400E) else Color(0xFF047857)
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Cifrado E2EE en copias de Google Drive", fontWeight = FontWeight.Medium)
+                        Text("Tus respaldos .inknotes.zip serán ilegibles incluso si hackean tu nube.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(checked = e2eeEnabled, onCheckedChange = { e2eeEnabled = it })
+                }
+
+                if (e2eeEnabled) {
+                    OutlinedTextField(
+                        value = e2eePass,
+                        onValueChange = { e2eePass = it },
+                        label = { Text("Contraseña E2EE de respaldo (mín. 6 caracteres)") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = { onEmergencyWipeSessions(); onDismiss() },
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFDC2626)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Cerrar todas las sesiones y borrar tokens (Google + Notion)")
+                }
+
                 errorMsg?.let {
                     Text(it, color = Color(0xFFDC2626), fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 }
@@ -218,6 +283,10 @@ fun SecuritySettingsDialog(
                                     errorMsg = "Introduce un PIN de 4–8 dígitos para activar el bloqueo."
                                     return@Button
                                 }
+                                if (e2eeEnabled && e2eePass.trim().length < 6) {
+                                    errorMsg = "La contraseña E2EE de respaldo debe tener al menos 6 caracteres."
+                                    return@Button
+                                }
                                 onSave(
                                     appLockEnabled,
                                     newPin.takeIf { it.isNotEmpty() },
@@ -225,6 +294,7 @@ fun SecuritySettingsDialog(
                                     blockScreenshots,
                                     autoLock
                                 )
+                                onSaveE2eeBackup(e2eeEnabled, e2eePass)
                                 onDismiss()
                             }
                         ) { Text("Guardar") }

@@ -100,6 +100,10 @@ data class NotebookMeta(
     val driveFileId: String? = null,
     val drivePdfFileId: String? = null,
     val lastSyncedAt: Long? = null,
+    val notionPageId: String? = null,
+    val notionPageUrl: String? = null,
+    val notionAutoSync: Boolean = false,
+    val lastNotionSyncedAt: Long? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 )

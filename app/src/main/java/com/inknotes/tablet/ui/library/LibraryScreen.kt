@@ -24,7 +24,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudDownload
@@ -84,8 +86,10 @@ import androidx.compose.ui.unit.sp
 import com.inknotes.tablet.drive.DriveRemoteFile
 import com.inknotes.tablet.model.FolderItem
 import com.inknotes.tablet.model.NotebookMeta
+import com.inknotes.tablet.notion.NotionTarget
 import com.inknotes.tablet.ui.LibrarySection
 import com.inknotes.tablet.ui.UiState
+import com.inknotes.tablet.ui.dialogs.NotionLibraryPane
 import com.inknotes.tablet.ui.theme.InkPrimary
 import com.inknotes.tablet.ui.theme.InkSuccess
 import com.inknotes.tablet.ui.theme.InkSurfaceBg
@@ -112,10 +116,17 @@ fun LibraryScreen(
     onRequestImportPdf: () -> Unit,
     onRequestImportBundle: () -> Unit,
     onRequestLinkDriveFolder: () -> Unit,
+    onOpenGoogleAccount: () -> Unit,
     onOpenSecurity: () -> Unit,
     onOpenSettings: () -> Unit,
     onRefreshDriveCloud: () -> Unit,
-    onDownloadCloudFile: (DriveRemoteFile) -> Unit
+    onDownloadCloudFile: (DriveRemoteFile) -> Unit,
+    onUpdateNotionConfig: (Boolean, String, Boolean) -> Unit,
+    onVerifyNotionAndLoadTargets: (String) -> Unit,
+    onSelectNotionTarget: (NotionTarget) -> Unit,
+    onDisconnectNotion: () -> Unit,
+    onToggleNotebookNotionAutoSync: (NotebookMeta) -> Unit,
+    onSyncNotebookToNotion: (NotebookMeta) -> Unit
 ) {
     var showNewMenu by remember { mutableStateOf(false) }
 
@@ -145,6 +156,7 @@ fun LibraryScreen(
                     LibrarySection.FAVORITES -> nb.isFavorite
                     LibrarySection.FAVORITE_FOLDERS -> nb.folderId == state.selectedFolderId
                     LibrarySection.GOOGLE_DRIVE -> true
+                    LibrarySection.NOTION -> true
                 }
                 val matchesQuery = state.searchQuery.isBlank() ||
                     nb.title.contains(state.searchQuery, ignoreCase = true)
@@ -204,7 +216,20 @@ fun LibraryScreen(
                 icon = { Icon(Icons.Rounded.Cloud, contentDescription = "Google Drive") },
                 label = { Text("Drive") }
             )
+            NavigationRailItem(
+                selected = state.selectedSection == LibrarySection.NOTION,
+                onClick = { onSelectSection(LibrarySection.NOTION) },
+                icon = { Icon(Icons.Rounded.AutoStories, contentDescription = "Notion") },
+                label = { Text("Notion") }
+            )
             Spacer(Modifier.weight(1f))
+            IconButton(onClick = onOpenGoogleAccount) {
+                Icon(
+                    Icons.Rounded.AccountCircle,
+                    contentDescription = "Cuenta Google",
+                    tint = if (state.settings.isGoogleSignedIn) InkSuccess else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             IconButton(onClick = onOpenSecurity) {
                 Icon(
                     Icons.Rounded.Security,
@@ -229,6 +254,7 @@ fun LibraryScreen(
                                 state.selectedSection == LibrarySection.FAVORITE_FOLDERS -> "Carpetas Favoritas"
                                 state.selectedSection == LibrarySection.FAVORITES -> "Favoritos"
                                 state.selectedSection == LibrarySection.GOOGLE_DRIVE -> "Google Drive"
+                                state.selectedSection == LibrarySection.NOTION -> "Notion (Opcional)"
                                 else -> "Mis Cuadernos"
                             }
                             if (currentFolder != null) {
@@ -313,9 +339,21 @@ fun LibraryScreen(
                     modifier = Modifier.fillMaxSize().padding(innerPadding),
                     state = state,
                     onLinkFolder = onRequestLinkDriveFolder,
+                    onOpenGoogleAccount = onOpenGoogleAccount,
                     onOpenSettings = onOpenSettings,
                     onRefreshCloud = onRefreshDriveCloud,
                     onDownloadFile = onDownloadCloudFile
+                )
+            } else if (state.selectedSection == LibrarySection.NOTION) {
+                NotionLibraryPane(
+                    modifier = Modifier.fillMaxSize().padding(innerPadding),
+                    state = state,
+                    onUpdateNotionConfig = onUpdateNotionConfig,
+                    onVerifyAndLoadTargets = onVerifyNotionAndLoadTargets,
+                    onSelectTarget = onSelectNotionTarget,
+                    onDisconnectNotion = onDisconnectNotion,
+                    onToggleNotebookAutoSync = onToggleNotebookNotionAutoSync,
+                    onSyncNotebookNow = onSyncNotebookToNotion
                 )
             } else if (visibleFolders.isEmpty() && visibleNotebooks.isEmpty()) {
                 Box(Modifier.fillMaxSize().padding(innerPadding), contentAlignment = Alignment.Center) {
@@ -611,6 +649,7 @@ private fun GoogleDriveLibraryPane(
     modifier: Modifier,
     state: UiState,
     onLinkFolder: () -> Unit,
+    onOpenGoogleAccount: () -> Unit,
     onOpenSettings: () -> Unit,
     onRefreshCloud: () -> Unit,
     onDownloadFile: (DriveRemoteFile) -> Unit
@@ -659,15 +698,23 @@ private fun GoogleDriveLibraryPane(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("2. Sincronización en la Nube (Google Drive API v3)", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                        val tokenConfigured = state.settings.driveOAuthAccessToken.isNotBlank()
+                        val connected = state.settings.isGoogleSignedIn || state.settings.driveOAuthAccessToken.isNotBlank()
                         Text(
-                            if (tokenConfigured) "Token configurado · Carpeta: \"InkNotes Cuadernos\""
-                            else "Configura un token OAuth en Ajustes para listar y descargar cuadernos de la nube.",
-                            color = if (tokenConfigured) InkSuccess else MaterialTheme.colorScheme.onSurfaceVariant
+                            when {
+                                state.settings.isGoogleSignedIn -> "Conectado como ${state.settings.googleAccountEmail} · Carpeta: \"InkNotes Cuadernos\""
+                                connected -> "Token configurado · Carpeta: \"InkNotes Cuadernos\""
+                                else -> "Inicia sesión con tu cuenta de Google en 1 toque para sincronizar tus cuadernos en la nube."
+                            },
+                            color = if (connected) InkSuccess else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = onOpenSettings) { Text("Ajustes Drive") }
+                        OutlinedButton(onClick = onOpenGoogleAccount) {
+                            Icon(Icons.Rounded.AccountCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (state.settings.isGoogleSignedIn) "Cuenta" else "Iniciar sesión")
+                        }
+                        OutlinedButton(onClick = onOpenSettings) { Text("Ajustes") }
                         OutlinedButton(onClick = onRefreshCloud, enabled = !state.isSyncingDrive) {
                             Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))

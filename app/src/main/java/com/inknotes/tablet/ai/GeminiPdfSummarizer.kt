@@ -2,6 +2,7 @@ package com.inknotes.tablet.ai
 
 import com.inknotes.tablet.model.NotePage
 import com.inknotes.tablet.pdf.PdfImportExportManager
+import com.inknotes.tablet.security.NetworkGuard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -11,7 +12,6 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Base64
-import java.util.concurrent.TimeUnit
 
 enum class SummaryStyle(val label: String, val instruction: String) {
     STUDY_SUMMARY(
@@ -46,25 +46,20 @@ data class SummaryResult(
 )
 
 /**
- * Integrates with Google Gemini REST API (`generateContent`) to summarize PDF documents
- * (both text-based via PDFBox extraction and scanned/visual PDFs via multimodal JPEG pages)
- * or even typed notes from a notebook.
+ * Integrates with Google Gemini REST API (`generateContent`) over hardened TLS 1.2/1.3.
+ * Supports **unified Google Sign-In OAuth Bearer tokens** (preferred) AND header-only
+ * `x-goog-api-key` fallback — credentials are NEVER placed in URL query strings!
  */
 class GeminiPdfSummarizer(
-    private val httpClient: OkHttpClient = defaultClient()
+    private val httpClient: OkHttpClient = NetworkGuard.buildHardenedHttpClient(
+        connectTimeoutSec = 20,
+        readTimeoutSec = 90,
+        writeTimeoutSec = 60
+    )
 ) {
     companion object {
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
-        fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(90, TimeUnit.SECONDS)
-            .writeTimeout(60, TimeUnit.SECONDS)
-            .build()
-
-        /**
-         * Pure request builder (tested in unit tests without network calls).
-         */
         fun buildRequestJson(
             promptText: String,
             imageJpegBase64List: List<String> = emptyList(),
@@ -116,6 +111,7 @@ class GeminiPdfSummarizer(
 
     suspend fun summarizeNotebookPages(
         apiKey: String,
+        oauthAccessToken: String? = null,
         model: String,
         notebookId: String,
         notebookTitle: String,
@@ -127,9 +123,10 @@ class GeminiPdfSummarizer(
         style: SummaryStyle,
         pdfManager: PdfImportExportManager
     ): SummaryResult = withContext(Dispatchers.IO) {
+        val cleanOAuth = oauthAccessToken?.trim()?.removePrefix("Bearer ")?.trim().orEmpty()
         val cleanKey = apiKey.trim()
-        require(cleanKey.isNotEmpty()) {
-            "Configura tu API Key de Google Gemini en Ajustes para usar el resumen con IA."
+        require(cleanOAuth.isNotEmpty() || cleanKey.isNotEmpty()) {
+            "Inicia sesión con tu cuenta de Google para usar la IA (o añade una API Key opcional en Opciones avanzadas)."
         }
         require(pages.isNotEmpty()) { "No hay páginas para resumir." }
 
@@ -143,7 +140,6 @@ class GeminiPdfSummarizer(
             SummaryScope.FULL_DOCUMENT -> pages
         }
 
-        // Gather PDF text if pages originate from an imported PDF
         val pdfPageNumbers = selectedPages.mapNotNull { it.pdfPageIndex?.plus(1) }.sorted()
         val textByPdfPage = if (pdfPageNumbers.isNotEmpty()) {
             pdfManager.extractPdfText(
@@ -202,21 +198,26 @@ class GeminiPdfSummarizer(
 
         val payload = buildRequestJson(promptText = prompt, imageJpegBase64List = imageBase64List)
         val safeModel = model.trim().ifBlank { "gemini-2.5-flash" }
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/$safeModel:generateContent?key=$cleanKey"
+        // No secrets in URL! Credentials travel strictly in HTTPS headers.
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/$safeModel:generateContent"
 
-        val request = Request.Builder()
+        val reqBuilder = Request.Builder()
             .url(url)
             .post(payload.toString().toRequestBody(JSON_MEDIA))
-            .build()
+        if (cleanOAuth.isNotEmpty()) {
+            reqBuilder.header("Authorization", "Bearer $cleanOAuth")
+        } else {
+            reqBuilder.header("x-goog-api-key", cleanKey)
+        }
 
-        httpClient.newCall(request).execute().use { response ->
+        httpClient.newCall(reqBuilder.build()).execute().use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 val detail = runCatching {
                     JSONObject(body).optJSONObject("error")?.optString("message")
                 }.getOrNull().orEmpty()
                 val friendly = when (response.code) {
-                    400, 401, 403 -> "API Key inválida o sin permisos (${response.code}). Revisa tu clave en Ajustes."
+                    400, 401, 403 -> "Autorización inválida o sin permisos (${response.code}). Vuelve a iniciar sesión con Google o revisa tu API Key."
                     404 -> "El modelo \"$safeModel\" no está disponible. Prueba gemini-2.5-flash."
                     429 -> "Límite de cuota alcanzado (429). Espera unos segundos e inténtalo de nuevo."
                     else -> "Error HTTP ${response.code} al llamar a Gemini."

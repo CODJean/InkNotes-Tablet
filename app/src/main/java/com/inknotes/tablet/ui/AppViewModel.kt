@@ -12,6 +12,7 @@ import com.inknotes.tablet.ai.GeminiPdfSummarizer
 import com.inknotes.tablet.ai.SummaryResult
 import com.inknotes.tablet.ai.SummaryScope
 import com.inknotes.tablet.ai.SummaryStyle
+import com.inknotes.tablet.auth.GoogleAuthManager
 import com.inknotes.tablet.canvas.PaperRenderer
 import com.inknotes.tablet.data.AppSettings
 import com.inknotes.tablet.data.NotebookRepository
@@ -32,6 +33,8 @@ import com.inknotes.tablet.model.ShapeKind
 import com.inknotes.tablet.model.TextBoxElement
 import com.inknotes.tablet.model.UndoSnapshot
 import com.inknotes.tablet.model.newId
+import com.inknotes.tablet.notion.NotionSyncManager
+import com.inknotes.tablet.notion.NotionTarget
 import com.inknotes.tablet.pdf.PdfImportExportManager
 import com.inknotes.tablet.security.AppSecurityManager
 import kotlinx.coroutines.Dispatchers
@@ -53,7 +56,8 @@ enum class LibrarySection {
     ALL_DOCS,
     FAVORITES,
     FAVORITE_FOLDERS,
-    GOOGLE_DRIVE
+    GOOGLE_DRIVE,
+    NOTION
 }
 
 data class OpenNotebookTab(
@@ -112,6 +116,11 @@ data class UiState(
     val driveFiles: List<DriveRemoteFile> = emptyList(),
     val driveStatusMessage: String? = null,
 
+    // Optional Notion Sync state
+    val isSyncingNotion: Boolean = false,
+    val notionTargets: List<NotionTarget> = emptyList(),
+    val notionStatusMessage: String? = null,
+
     // Temporary notifications & overlays
     val toastMessage: String? = null,
     val pendingCapture: PendingRegionCapture? = null,
@@ -133,6 +142,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val pdfManager = PdfImportExportManager(application, repository)
     val summarizer = GeminiPdfSummarizer()
     val driveManager = GoogleDriveManager(application, repository, pdfManager)
+    val notionManager = NotionSyncManager()
 
     private val _uiState = MutableStateFlow(UiState())
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
@@ -142,6 +152,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val photoBitmapCache = mutableMapOf<String, Bitmap>()
     private var saveJob: Job? = null
     private var tileJob: Job? = null
+    private var notionAutoSyncJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -187,7 +198,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectSection(section: LibrarySection) {
         _uiState.update { it.copy(selectedSection = section, selectedFolderId = null) }
-        if (section == LibrarySection.GOOGLE_DRIVE && _uiState.value.settings.driveOAuthAccessToken.isNotBlank()) {
+        val s = _uiState.value.settings
+        if (section == LibrarySection.GOOGLE_DRIVE && (s.isGoogleSignedIn || s.driveOAuthAccessToken.isNotBlank())) {
             refreshDriveCloudFiles()
         }
     }
@@ -684,6 +696,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         saveJob = viewModelScope.launch {
             delay(250L)
             repository.savePage(tab.meta.id, updatedPage)
+            scheduleNotionAutoSyncIfEligible(tab.meta)
         }
     }
 
@@ -758,9 +771,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val nbId = _uiState.value.activeNotebookId ?: return null
         val key = "$nbId/${photo.assetFileName}"
         photoBitmapCache[key]?.let { if (!it.isRecycled) return it }
-        val file = repository.assetFile(nbId, photo.assetFileName)
-        if (!file.exists()) return null
-        val bmp = BitmapFactory.decodeFile(file.absolutePath) ?: return null
+        val bytes = repository.readAssetBytes(nbId, photo.assetFileName) ?: return null
+        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
         photoBitmapCache[key] = bmp
         return bmp
     }
@@ -980,10 +992,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun importBundleZip(uri: Uri) {
         viewModelScope.launch {
+            val passphrase = _uiState.value.settings.e2eeBackupPassphrase.takeIf { it.isNotBlank() }
             runCatching {
                 val meta = withContext(Dispatchers.IO) {
                     getApplication<Application>().contentResolver.openInputStream(uri)?.use { stream ->
-                        repository.importNotebookBundleZip(stream, createCopyIfExists = true)
+                        repository.importNotebookBundleZip(stream, createCopyIfExists = true, backupPassphrase = passphrase)
                     } ?: error("No se pudo abrir el archivo .inknotes.zip.")
                 }
                 refreshLibrary()
@@ -1082,8 +1095,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _uiState.update { it.copy(isSummarizing = true, aiError = null, aiResult = null) }
             runCatching {
+                val oauthToken = GoogleAuthManager.getValidAccessToken(
+                    context = getApplication(),
+                    fallbackStoredToken = settings.driveOAuthAccessToken,
+                    includeAiScope = true
+                )
                 summarizer.summarizeNotebookPages(
                     apiKey = settings.geminiApiKey,
+                    oauthAccessToken = oauthToken,
                     model = settings.geminiModel,
                     notebookId = tab.meta.id,
                     notebookTitle = tab.meta.title,
@@ -1181,13 +1200,237 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         showToast("Carpeta vinculada: $name")
     }
 
+    // -------------------------------------------------------------------------
+    // Unified Google Account, E2EE Backups, Drive Sync & Optional Notion Sync
+    // -------------------------------------------------------------------------
+
+    private fun activeBackupPassphrase(): String? {
+        val s = _uiState.value.settings
+        return if (s.e2eeBackupEnabled && s.e2eeBackupPassphrase.length >= 6) s.e2eeBackupPassphrase else null
+    }
+
+    fun onGoogleAccountConnected(email: String, displayName: String, accessToken: String?) {
+        val current = _uiState.value.settings
+        val updated = current.copy(
+            googleAccountEmail = email,
+            googleAccountName = displayName,
+            driveOAuthAccessToken = accessToken?.takeIf { it.isNotBlank() } ?: current.driveOAuthAccessToken
+        )
+        settingsStore.save(updated)
+        _uiState.update { it.copy(settings = updated) }
+        showToast("Sesión iniciada con Google: $email")
+        if (_uiState.value.selectedSection == LibrarySection.GOOGLE_DRIVE) {
+            refreshDriveCloudFiles()
+        }
+    }
+
+    fun signOutGoogleAccount() {
+        val currentToken = _uiState.value.settings.driveOAuthAccessToken
+        viewModelScope.launch {
+            GoogleAuthManager.signOutAndRevoke(getApplication(), currentToken)
+            val updated = _uiState.value.settings.copy(
+                googleAccountEmail = "",
+                googleAccountName = "",
+                driveOAuthAccessToken = "",
+                driveCloudFolderId = ""
+            )
+            settingsStore.save(updated)
+            _uiState.update { it.copy(settings = updated, driveFiles = emptyList(), driveStatusMessage = null) }
+            showToast("Sesión de Google cerrada y acceso revocado.")
+        }
+    }
+
+    fun saveE2eeBackupSettings(enabled: Boolean, passphrase: String) {
+        val clean = passphrase.trim()
+        val finalEnabled = enabled && clean.length >= 6
+        val updated = _uiState.value.settings.copy(
+            e2eeBackupEnabled = finalEnabled,
+            e2eeBackupPassphrase = if (finalEnabled) clean else ""
+        )
+        settingsStore.save(updated)
+        _uiState.update { it.copy(settings = updated) }
+        showToast(if (finalEnabled) "Respaldos cifrados E2EE activados." else "Respaldos E2EE desactivados.")
+    }
+
+    fun emergencyWipeAllCloudSessions() {
+        val currentToken = _uiState.value.settings.driveOAuthAccessToken
+        viewModelScope.launch {
+            GoogleAuthManager.signOutAndRevoke(getApplication(), currentToken)
+            settingsStore.wipeAllCloudSessions()
+            val fresh = settingsStore.load()
+            _uiState.update {
+                it.copy(
+                    settings = fresh,
+                    driveFiles = emptyList(),
+                    notionTargets = emptyList(),
+                    driveStatusMessage = null,
+                    notionStatusMessage = null
+                )
+            }
+            showToast("Todas las sesiones y tokens fueron borrados y revocados.")
+        }
+    }
+
+    fun updateNotionConfig(enabled: Boolean, token: String, autoSyncDefault: Boolean) {
+        val updated = _uiState.value.settings.copy(
+            notionSyncEnabled = enabled,
+            notionToken = token.trim(),
+            notionAutoSyncDefault = autoSyncDefault
+        )
+        settingsStore.save(updated)
+        _uiState.update { it.copy(settings = updated) }
+    }
+
+    fun verifyNotionAndLoadTargets(token: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSyncingNotion = true, notionStatusMessage = null) }
+            runCatching {
+                val workspace = notionManager.verifyConnection(token)
+                val targets = notionManager.searchTargets(token)
+                workspace to targets
+            }.onSuccess { (workspace, targets) ->
+                val updated = _uiState.value.settings.copy(
+                    notionSyncEnabled = true,
+                    notionToken = token.trim(),
+                    notionWorkspaceName = workspace
+                )
+                settingsStore.save(updated)
+                _uiState.update {
+                    it.copy(
+                        settings = updated,
+                        notionTargets = targets,
+                        isSyncingNotion = false,
+                        notionStatusMessage = if (targets.isEmpty())
+                            "Conectado a \"$workspace\", pero aún no compartes páginas/bases de datos con tu integración."
+                        else "Conectado a \"$workspace\" (${targets.size} destino(s) encontrado(s))."
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(isSyncingNotion = false, notionStatusMessage = err.message ?: "Error al conectar con Notion.")
+                }
+            }
+        }
+    }
+
+    fun selectNotionTarget(target: NotionTarget) {
+        val updated = _uiState.value.settings.copy(
+            notionTargetId = target.id,
+            notionTargetTitle = target.title,
+            notionTargetIsDatabase = target.isDatabase
+        )
+        settingsStore.save(updated)
+        _uiState.update { it.copy(settings = updated) }
+        showToast("Destino Notion seleccionado: ${target.title}")
+    }
+
+    fun disconnectNotion() {
+        val updated = _uiState.value.settings.copy(
+            notionSyncEnabled = false,
+            notionToken = "",
+            notionWorkspaceName = "",
+            notionTargetId = "",
+            notionTargetTitle = "",
+            notionTargetIsDatabase = false
+        )
+        settingsStore.save(updated)
+        _uiState.update { it.copy(settings = updated, notionTargets = emptyList(), notionStatusMessage = null) }
+        showToast("Notion desconectado.")
+    }
+
+    fun toggleNotebookNotionAutoSync(meta: NotebookMeta) {
+        viewModelScope.launch {
+            val updated = meta.copy(notionAutoSync = !meta.notionAutoSync)
+            repository.updateNotebookMeta(updated)
+            refreshLibrary()
+            _uiState.update { state ->
+                state.copy(
+                    openTabs = state.openTabs.map { t ->
+                        if (t.meta.id == updated.id) t.copy(meta = updated) else t
+                    }
+                )
+            }
+            showToast(
+                if (updated.notionAutoSync) "\"${updated.title}\" se sincronizará automáticamente con Notion."
+                else "\"${updated.title}\" vuelve a modo manual en Notion."
+            )
+        }
+    }
+
+    private fun scheduleNotionAutoSyncIfEligible(meta: NotebookMeta) {
+        val s = _uiState.value.settings
+        if (!NotionSyncManager.shouldAutoSync(s.notionSyncEnabled, s.notionToken, s.notionTargetId, meta.notionAutoSync)) {
+            return
+        }
+        notionAutoSyncJob?.cancel()
+        notionAutoSyncJob = viewModelScope.launch {
+            delay(8000L)
+            syncNotebookToNotion(meta, silent = true)
+        }
+    }
+
+    fun syncNotebookToNotion(meta: NotebookMeta, silent: Boolean = false) {
+        val s = _uiState.value.settings
+        if (!s.isNotionConnected) {
+            if (!silent) showToast("Conecta primero Notion en la pestaña Notion.")
+            return
+        }
+        if (s.notionTargetId.isBlank()) {
+            if (!silent) showToast("Elige una página o base de datos destino en la pestaña Notion.")
+            return
+        }
+        viewModelScope.launch {
+            if (!silent) _uiState.update { it.copy(isSyncingNotion = true, notionStatusMessage = null) }
+            runCatching {
+                val pages = repository.loadPages(meta.id)
+                val folderName = _uiState.value.library.folders.firstOrNull { it.id == meta.folderId }?.name
+                val pdfNums = pages.mapNotNull { it.pdfPageIndex?.plus(1) }.sorted()
+                val pdfTexts = if (pdfNums.isNotEmpty()) {
+                    pdfManager.extractPdfText(meta.id, pdfNums.first(), pdfNums.last())
+                } else emptyMap()
+                notionManager.syncNotebook(
+                    rawToken = s.notionToken,
+                    targetId = s.notionTargetId,
+                    targetIsDatabase = s.notionTargetIsDatabase,
+                    folderName = folderName,
+                    meta = meta,
+                    pages = pages,
+                    pdfTextByPageIndex = pdfTexts
+                )
+            }.onSuccess { result ->
+                val updatedMeta = meta.copy(
+                    notionPageId = result.pageId,
+                    notionPageUrl = result.url,
+                    lastNotionSyncedAt = System.currentTimeMillis()
+                )
+                repository.updateNotebookMeta(updatedMeta)
+                refreshLibrary()
+                _uiState.update { state ->
+                    state.copy(
+                        openTabs = state.openTabs.map { t ->
+                            if (t.meta.id == updatedMeta.id) t.copy(meta = updatedMeta) else t
+                        },
+                        isSyncingNotion = false,
+                        notionStatusMessage = result.messageEs
+                    )
+                }
+                if (!silent) showToast(result.messageEs)
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(isSyncingNotion = false, notionStatusMessage = err.message)
+                }
+                if (!silent) showToast(err.message ?: "Error al sincronizar con Notion.")
+            }
+        }
+    }
+
     fun backupActiveToLinkedDriveFolder(alsoExportPdf: Boolean = true) {
         val tab = _uiState.value.activeTab ?: return
         val folderUri = _uiState.value.settings.driveLinkedFolderUri
         viewModelScope.launch {
             _uiState.update { it.copy(isSyncingDrive = true, driveStatusMessage = null) }
             runCatching {
-                driveManager.backupToLinkedFolder(folderUri, tab.meta, alsoExportPdf)
+                driveManager.backupToLinkedFolder(folderUri, tab.meta, alsoExportPdf, activeBackupPassphrase())
             }.onSuccess { report ->
                 refreshLibrary()
                 _uiState.update { it.copy(isSyncingDrive = false, driveStatusMessage = report.message) }
@@ -1206,11 +1449,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _uiState.update { it.copy(isSyncingDrive = true, driveStatusMessage = null) }
             runCatching {
+                val liveToken = GoogleAuthManager.getValidAccessToken(
+                    context = getApplication(),
+                    fallbackStoredToken = s.driveOAuthAccessToken,
+                    includeAiScope = false
+                ) ?: error("Inicia sesión con tu cuenta de Google primero (o vincula una carpeta directa).")
                 driveManager.uploadNotebookToCloud(
-                    accessToken = s.driveOAuthAccessToken,
+                    accessToken = liveToken,
                     cachedFolderId = s.driveCloudFolderId,
                     meta = tab.meta,
-                    alsoUploadPdf = alsoUploadPdf
+                    alsoUploadPdf = alsoUploadPdf,
+                    backupPassphrase = activeBackupPassphrase()
                 )
             }.onSuccess { (folderId, report) ->
                 settingsStore.updateDriveCloudFolderId(folderId)
@@ -1240,7 +1489,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _uiState.update { it.copy(isSyncingDrive = true, driveStatusMessage = null) }
             runCatching {
-                driveManager.listCloudNotebooks(s.driveOAuthAccessToken, s.driveCloudFolderId)
+                val liveToken = GoogleAuthManager.getValidAccessToken(
+                    context = getApplication(),
+                    fallbackStoredToken = s.driveOAuthAccessToken,
+                    includeAiScope = false
+                ) ?: error("Inicia sesión con tu cuenta de Google para ver tus archivos en la nube.")
+                driveManager.listCloudNotebooks(liveToken, s.driveCloudFolderId)
             }.onSuccess { files ->
                 _uiState.update {
                     it.copy(
@@ -1260,7 +1514,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _uiState.update { it.copy(isSyncingDrive = true) }
             runCatching {
-                driveManager.downloadAndImportBundle(s.driveOAuthAccessToken, remoteFile.id)
+                val liveToken = GoogleAuthManager.getValidAccessToken(
+                    context = getApplication(),
+                    fallbackStoredToken = s.driveOAuthAccessToken,
+                    includeAiScope = false
+                ) ?: error("Inicia sesión con Google primero.")
+                driveManager.downloadAndImportBundle(liveToken, remoteFile.id, activeBackupPassphrase())
             }.onSuccess { imported ->
                 refreshLibrary()
                 _uiState.update { it.copy(isSyncingDrive = false) }

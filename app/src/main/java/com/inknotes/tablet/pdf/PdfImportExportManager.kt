@@ -320,8 +320,8 @@ class PdfImportExportManager(
             val photoCache = mutableMapOf<String, Bitmap?>()
             fun loadPhoto(photo: PhotoElement): Bitmap? {
                 return photoCache.getOrPut(photo.assetFileName) {
-                    val f = repository.assetFile(notebookId, photo.assetFileName)
-                    if (f.exists()) BitmapFactory.decodeFile(f.absolutePath) else null
+                    val bytes = repository.readAssetBytes(notebookId, photo.assetFileName) ?: return@getOrPut null
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                 }
             }
 

@@ -136,6 +136,9 @@ fun NotebookEditorScreen(
     onRequestExportPdf: () -> Unit,
     onRequestSharePdf: () -> Unit,
     onRequestDriveSync: () -> Unit,
+    onRequestNotionSync: () -> Unit,
+    onToggleNotebookNotionAutoSync: () -> Unit,
+    onOpenGoogleAccount: () -> Unit,
     onOpenSettings: () -> Unit,
     onPageMutated: (NotePage, Boolean) -> Unit,
     onZoomChanged: (Int, Boolean) -> Unit,
@@ -416,7 +419,25 @@ fun NotebookEditorScreen(
                             onClick = { showExportMenu = false; onRequestDriveSync() }
                         )
                         DropdownMenuItem(
-                            text = { Text("Ajustes IA y Drive") },
+                            text = { Text("Enviar a Notion ahora") },
+                            leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null) },
+                            onClick = { showExportMenu = false; onRequestNotionSync() }
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (activeTab.meta.notionAutoSync) "Auto-Notion: ACTIVADO"
+                                    else "Auto-Notion: Desactivado"
+                                )
+                            },
+                            onClick = { showExportMenu = false; onToggleNotebookNotionAutoSync() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Cuenta Google (IA y Drive)") },
+                            onClick = { showExportMenu = false; onOpenGoogleAccount() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Ajustes avanzados") },
                             leadingIcon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
                             onClick = { showExportMenu = false; onOpenSettings() }
                         )

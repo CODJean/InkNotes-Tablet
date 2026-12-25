@@ -1,5 +1,6 @@
 package com.inknotes.tablet
 
+import android.accounts.AccountManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -53,6 +54,7 @@ import com.inknotes.tablet.ui.dialogs.CreateFolderDialog
 import com.inknotes.tablet.ui.dialogs.DriveSyncDialog
 import com.inknotes.tablet.ui.dialogs.GoogleAccountDialog
 import com.inknotes.tablet.ui.dialogs.NewNotebookDialog
+import com.inknotes.tablet.ui.dialogs.NotionInAppWebViewDialog
 import com.inknotes.tablet.ui.dialogs.PageSetupDialog
 import com.inknotes.tablet.ui.dialogs.PageThumbnailsDialog
 import com.inknotes.tablet.ui.dialogs.PhotoActionDialog
@@ -78,16 +80,23 @@ class MainActivity : FragmentActivity() {
         viewModel.lockAppIfEnabled()
     }
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
 
-        if (intent?.action == Intent.ACTION_VIEW && intent.data != null) {
-            val incoming = intent.data!!
+    private fun handleIncomingIntent(incomingIntent: Intent?) {
+        if (incomingIntent?.action == Intent.ACTION_VIEW && incomingIntent.data != null) {
+            val incoming = incomingIntent.data!!
             when {
                 incoming.scheme.equals("inknotes", ignoreCase = true) &&
                     incoming.host.equals("notion-callback", ignoreCase = true) -> {
-                    viewModel.showToast("Callback de Notion recibido. Completa el vínculo en la pestaña Notion.")
+                    viewModel.handleNotionDeepLinkCallback(incoming.toString())
+                }
+                incoming.scheme.equals("inknotes", ignoreCase = true) &&
+                    incoming.host.equals("auth-complete", ignoreCase = true) -> {
+                    // Browser loopback completed; app is simply brought back to foreground
                 }
                 UriSecurityValidator.validateExternalContentUri(this, incoming) -> {
                     viewModel.importPdf(incoming)
@@ -96,6 +105,15 @@ class MainActivity : FragmentActivity() {
                     viewModel.showToast("Archivo bloqueado por seguridad: solo se permiten PDFs externos válidos (content://).")
                 }
             }
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        if (savedInstanceState == null) {
+            handleIncomingIntent(intent)
         }
 
         setContent {
@@ -248,6 +266,35 @@ class MainActivity : FragmentActivity() {
                     }
                 }
 
+                val deviceGoogleAccountLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.StartActivityForResult()
+                ) { result ->
+                    if (result.resultCode == RESULT_OK) {
+                        val email = result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME).orEmpty()
+                        if (email.isNotBlank()) {
+                            viewModel.onGoogleDeviceAccountConnected(email)
+                            showGoogleAccountDialog = true
+                        }
+                    }
+                }
+
+                fun launchDeviceGoogleAccountPicker() {
+                    runCatching {
+                        val pickerIntent = AccountManager.newChooseAccountIntent(
+                            null,
+                            null,
+                            arrayOf("com.google"),
+                            null,
+                            null,
+                            null,
+                            null
+                        )
+                        deviceGoogleAccountLauncher.launch(pickerIntent)
+                    }.onFailure { err ->
+                        viewModel.showToast("No se pudo abrir el selector de cuentas Google: ${err.message}")
+                    }
+                }
+
                 val googleSignInLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.StartActivityForResult()
                 ) { result ->
@@ -258,35 +305,52 @@ class MainActivity : FragmentActivity() {
                         val displayName = account.displayName.orEmpty()
                         pendingGoogleEmail = email
                         pendingGoogleName = displayName
-                        viewModel.onGoogleAccountConnected(email, displayName, null)
+                        viewModel.onGoogleAccountConnected(email, displayName, null, authMode = "PLAY_SERVICES")
                         scope.launch {
                             when (val auth = GoogleAuthManager.authorizeScopes(this@MainActivity, includeAiScope = true)) {
                                 is AuthorizationOutcome.ImmediateToken ->
-                                    viewModel.onGoogleAccountConnected(email, displayName, auth.accessToken)
+                                    viewModel.onGoogleAccountConnected(email, displayName, auth.accessToken, authMode = "PLAY_SERVICES")
                                 is AuthorizationOutcome.NeedsConsent ->
                                     googleAuthConsentLauncher.launch(IntentSenderRequest.Builder(auth.intentSender).build())
-                                is AuthorizationOutcome.Error ->
-                                    viewModel.showToast(auth.messageEs)
+                                is AuthorizationOutcome.Error -> {
+                                    if (!auth.isOAuthConfigMissing) {
+                                        viewModel.showToast(auth.messageEs)
+                                    }
+                                }
                             }
                         }
                     }.onFailure { err ->
                         val api = err as? ApiException
                         if (api?.statusCode == 10) {
-                            viewModel.showToast(
-                                "Google Sign-In requiere registrar OAuth en Google Cloud (paquete $packageName, SHA-1 ${securityAudit.apkSha1Fingerprint}). Mientras tanto puedes usar la Carpeta Directa de Drive o una API Key opcional."
-                            )
-                            showGoogleAccountDialog = true
+                            // Zero-error fallback: immediately use Android's native Google account selector
+                            launchDeviceGoogleAccountPicker()
                         } else if (api?.statusCode != 12501) {
                             viewModel.showToast("No se pudo iniciar sesión con Google: ${err.message}")
                         }
                     }
                 }
 
+                fun openExternalBrowserUrl(url: String) {
+                    runCatching {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                    }.onFailure {
+                        viewModel.showToast("No se pudo abrir el navegador: ${it.message}")
+                    }
+                }
+
                 fun startGoogleSignIn() {
+                    if (state.settings.driveOAuthClientId.isNotBlank()) {
+                        viewModel.startGooglePkceSignIn(
+                            clientId = state.settings.driveOAuthClientId,
+                            clientSecret = state.settings.driveOAuthClientSecret,
+                            openBrowserUrl = ::openExternalBrowserUrl
+                        )
+                        return
+                    }
                     runCatching {
                         googleSignInLauncher.launch(GoogleAuthManager.buildSignInIntent(this@MainActivity, includeAiScope = true))
                     }.onFailure {
-                        viewModel.showToast("Google Play Services no disponible en este dispositivo: ${it.message}")
+                        launchDeviceGoogleAccountPicker()
                     }
                 }
 
@@ -486,6 +550,7 @@ class MainActivity : FragmentActivity() {
                                         onInsertAsNewPage = viewModel::insertAiSummaryAsNewPage,
                                         onInsertOnCurrentPage = viewModel::insertAiSummaryOnCurrentPage,
                                         onSignInWithGoogle = ::startGoogleSignIn,
+                                        onSaveQuickGeminiKey = viewModel::saveQuickGeminiApiKey,
                                         onOpenSettings = { showSettingsDialog = true }
                                     )
                                 }
@@ -544,6 +609,11 @@ class MainActivity : FragmentActivity() {
                                 onRefreshDriveCloud = viewModel::refreshDriveCloudFiles,
                                 onDownloadCloudFile = viewModel::downloadCloudNotebook,
                                 onUpdateNotionConfig = viewModel::updateNotionConfig,
+                                onStartNotionBrowserOAuth = { id, secret ->
+                                    viewModel.startNotionBrowserOAuth(id, secret, ::openExternalBrowserUrl)
+                                },
+                                onStartNotionInAppOAuth = viewModel::startNotionInAppWebViewOAuth,
+                                onSaveNotionOAuthConfig = viewModel::saveNotionOAuthClientConfig,
                                 onVerifyNotionAndLoadTargets = viewModel::verifyNotionAndLoadTargets,
                                 onSelectNotionTarget = viewModel::selectNotionTarget,
                                 onDisconnectNotion = viewModel::disconnectNotion,
@@ -599,9 +669,29 @@ class MainActivity : FragmentActivity() {
                         packageName = packageName,
                         onDismiss = { showGoogleAccountDialog = false },
                         onSignInWithGoogle = ::startGoogleSignIn,
+                        onChangeDeviceGoogleAccount = ::launchDeviceGoogleAccountPicker,
+                        onStartGooglePkceOAuth = { clientId, clientSecret ->
+                            viewModel.startGooglePkceSignIn(clientId, clientSecret, ::openExternalBrowserUrl)
+                        },
+                        onSaveQuickGeminiKey = viewModel::saveQuickGeminiApiKey,
                         onSignOutGoogle = viewModel::signOutGoogleAccount,
                         onLinkDriveFolder = { linkDriveFolderLauncher.launch(null) },
                         onOpenAdvancedSettings = { showSettingsDialog = true }
+                    )
+                }
+
+                state.notionInAppAuthRequest?.let { authReq ->
+                    NotionInAppWebViewDialog(
+                        request = authReq,
+                        onCallbackIntercepted = viewModel::onNotionWebViewCallbackIntercepted,
+                        onFallbackToExternalBrowser = {
+                            viewModel.startNotionBrowserOAuth(
+                                clientId = authReq.clientId,
+                                clientSecret = authReq.clientSecret,
+                                openBrowserUrl = ::openExternalBrowserUrl
+                            )
+                        },
+                        onDismiss = viewModel::dismissNotionInAppWebViewOAuth
                     )
                 }
 

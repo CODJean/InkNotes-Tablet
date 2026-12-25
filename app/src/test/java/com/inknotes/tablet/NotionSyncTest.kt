@@ -66,4 +66,35 @@ class NotionSyncTest {
         assertFalse(NotionSyncManager.shouldAutoSync(true, "ntn_123", "target", false))
         assertTrue(NotionSyncManager.shouldAutoSync(true, "ntn_123", "target", true))
     }
+
+    @Test
+    fun buildsBasicAuthHeaderAndParsesOAuthTokenResponse() {
+        val header = NotionSyncManager.buildBasicAuthHeader("cid_1", "sec_2")
+        assertEquals("Basic Y2lkXzE6c2VjXzI=", header)
+
+        val raw = """
+            {
+              "access_token": "ntn_test_oauth_token",
+              "workspace_id": "ws-123",
+              "workspace_name": "Apuntes de Jean",
+              "bot_id": "bot-456",
+              "duplicated_template_id": "tpl-789",
+              "owner": {
+                "type": "user",
+                "user": {
+                  "name": "Jean",
+                  "person": { "email": "jean@example.com" }
+                }
+              }
+            }
+        """.trimIndent()
+        val session = NotionSyncManager.parseOAuthTokenResponse(raw)
+        assertEquals("ntn_test_oauth_token", session.accessToken)
+        assertEquals("Apuntes de Jean", session.workspaceName)
+        assertEquals("ws-123", session.workspaceId)
+        assertEquals("bot-456", session.botId)
+        assertEquals("tpl-789", session.duplicatedTemplateId)
+        assertEquals("Jean", session.ownerName)
+        assertEquals("jean@example.com", session.ownerEmail)
+    }
 }

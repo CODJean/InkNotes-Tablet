@@ -15,17 +15,21 @@ data class AppSettings(
     // Unified Google Sign-In (least-privilege drive.file + optional Gemini AI)
     val googleAccountEmail: String = "",
     val googleAccountName: String = "",
+    val googleAuthMode: String = "",
     val googleUseAiScope: Boolean = true,
 
-    // Optional manual Gemini API key (advanced fallback)
+    // Optional manual Gemini API key (advanced fallback / quick Google AI Studio activation)
     val geminiApiKey: String = "",
     val geminiModel: String = DEFAULT_GEMINI_MODEL,
 
-    // Google Drive Direct SAF & Cloud API fallback
+    // Google Drive Direct SAF & Cloud API fallback / OAuth 2.0 PKCE
     val driveLinkedFolderUri: String = "",
     val driveLinkedFolderName: String = "",
     val driveOAuthAccessToken: String = "",
     val driveOAuthClientId: String = "",
+    val driveOAuthClientSecret: String = "",
+    val googleOAuthRefreshToken: String = "",
+    val googleOAuthExpiresAtMs: Long = 0L,
     val driveCloudFolderId: String = "",
 
     // Optional Notion Sync (100% opt-in, disabled by default!)
@@ -36,6 +40,10 @@ data class AppSettings(
     val notionTargetId: String = "",
     val notionTargetTitle: String = "",
     val notionTargetIsDatabase: Boolean = false,
+    val notionOAuthClientId: String = "",
+    val notionOAuthClientSecret: String = "",
+    val notionUserEmail: String = "",
+    val notionAuthMethod: String = "",
 
     // Stylus & Writing Studio Pro defaults (Samsung Notes + GoodNotes hybrid)
     val stylusOnlyDefault: Boolean = false,
@@ -73,8 +81,15 @@ data class AppSettings(
 ) {
     val hasPinConfigured: Boolean get() = pinHash.isNotBlank() && pinSalt.isNotBlank()
     val isGoogleSignedIn: Boolean get() = googleAccountEmail.isNotBlank()
-    val hasAiCredentials: Boolean get() = isGoogleSignedIn || driveOAuthAccessToken.isNotBlank() || geminiApiKey.isNotBlank()
+    val hasDriveCloudOAuth: Boolean
+        get() = driveOAuthAccessToken.isNotBlank() ||
+            googleOAuthRefreshToken.isNotBlank() ||
+            googleAuthMode == "PLAY_SERVICES"
+    val hasDriveDirectFolder: Boolean get() = driveLinkedFolderUri.isNotBlank()
+    val hasAiCredentials: Boolean get() = geminiApiKey.isNotBlank() || hasDriveCloudOAuth
     val isNotionConnected: Boolean get() = notionSyncEnabled && notionToken.isNotBlank()
+    val hasNotionOAuthClient: Boolean
+        get() = notionOAuthClientId.isNotBlank() && notionOAuthClientSecret.isNotBlank()
 
     fun parsedCustomColors(): List<Long> =
         customColorsCsv.split(",").mapNotNull { it.trim().toLongOrNull() }.distinct()
@@ -165,6 +180,7 @@ class SecureSettingsStore(context: Context) {
         return AppSettings(
             googleAccountEmail = prefs.getString(KEY_GOOGLE_EMAIL, "") ?: "",
             googleAccountName = prefs.getString(KEY_GOOGLE_NAME, "") ?: "",
+            googleAuthMode = prefs.getString(KEY_GOOGLE_AUTH_MODE, "") ?: "",
             googleUseAiScope = prefs.getBoolean(KEY_GOOGLE_AI_SCOPE, true),
             geminiApiKey = prefs.getString(KEY_GEMINI_API_KEY, "") ?: "",
             geminiModel = prefs.getString(KEY_GEMINI_MODEL, AppSettings.DEFAULT_GEMINI_MODEL)
@@ -173,6 +189,9 @@ class SecureSettingsStore(context: Context) {
             driveLinkedFolderName = prefs.getString(KEY_DRIVE_FOLDER_NAME, "") ?: "",
             driveOAuthAccessToken = prefs.getString(KEY_DRIVE_OAUTH_TOKEN, "") ?: "",
             driveOAuthClientId = prefs.getString(KEY_DRIVE_CLIENT_ID, "") ?: "",
+            driveOAuthClientSecret = prefs.getString(KEY_DRIVE_CLIENT_SECRET, "") ?: "",
+            googleOAuthRefreshToken = prefs.getString(KEY_GOOGLE_REFRESH_TOKEN, "") ?: "",
+            googleOAuthExpiresAtMs = prefs.getLong(KEY_GOOGLE_EXPIRES_AT, 0L),
             driveCloudFolderId = prefs.getString(KEY_DRIVE_CLOUD_FOLDER_ID, "") ?: "",
             notionSyncEnabled = prefs.getBoolean(KEY_NOTION_ENABLED, false),
             notionAutoSyncDefault = prefs.getBoolean(KEY_NOTION_AUTO_DEFAULT, false),
@@ -181,6 +200,10 @@ class SecureSettingsStore(context: Context) {
             notionTargetId = prefs.getString(KEY_NOTION_TARGET_ID, "") ?: "",
             notionTargetTitle = prefs.getString(KEY_NOTION_TARGET_TITLE, "") ?: "",
             notionTargetIsDatabase = prefs.getBoolean(KEY_NOTION_TARGET_IS_DB, false),
+            notionOAuthClientId = prefs.getString(KEY_NOTION_OAUTH_CLIENT_ID, "") ?: "",
+            notionOAuthClientSecret = prefs.getString(KEY_NOTION_OAUTH_CLIENT_SECRET, "") ?: "",
+            notionUserEmail = prefs.getString(KEY_NOTION_USER_EMAIL, "") ?: "",
+            notionAuthMethod = prefs.getString(KEY_NOTION_AUTH_METHOD, "") ?: "",
             stylusOnlyDefault = prefs.getBoolean(KEY_STYLUS_ONLY, false),
             visualStyle = style,
             customColorsCsv = prefs.getString(KEY_CUSTOM_COLORS, "") ?: "",
@@ -216,6 +239,7 @@ class SecureSettingsStore(context: Context) {
         prefs.edit()
             .putString(KEY_GOOGLE_EMAIL, settings.googleAccountEmail.trim())
             .putString(KEY_GOOGLE_NAME, settings.googleAccountName.trim())
+            .putString(KEY_GOOGLE_AUTH_MODE, settings.googleAuthMode.trim())
             .putBoolean(KEY_GOOGLE_AI_SCOPE, settings.googleUseAiScope)
             .putString(KEY_GEMINI_API_KEY, settings.geminiApiKey.trim())
             .putString(KEY_GEMINI_MODEL, settings.geminiModel.trim().ifBlank { AppSettings.DEFAULT_GEMINI_MODEL })
@@ -223,6 +247,9 @@ class SecureSettingsStore(context: Context) {
             .putString(KEY_DRIVE_FOLDER_NAME, settings.driveLinkedFolderName)
             .putString(KEY_DRIVE_OAUTH_TOKEN, settings.driveOAuthAccessToken.trim())
             .putString(KEY_DRIVE_CLIENT_ID, settings.driveOAuthClientId.trim())
+            .putString(KEY_DRIVE_CLIENT_SECRET, settings.driveOAuthClientSecret.trim())
+            .putString(KEY_GOOGLE_REFRESH_TOKEN, settings.googleOAuthRefreshToken.trim())
+            .putLong(KEY_GOOGLE_EXPIRES_AT, settings.googleOAuthExpiresAtMs)
             .putString(KEY_DRIVE_CLOUD_FOLDER_ID, settings.driveCloudFolderId.trim())
             .putBoolean(KEY_NOTION_ENABLED, settings.notionSyncEnabled)
             .putBoolean(KEY_NOTION_AUTO_DEFAULT, settings.notionAutoSyncDefault)
@@ -231,6 +258,10 @@ class SecureSettingsStore(context: Context) {
             .putString(KEY_NOTION_TARGET_ID, settings.notionTargetId.trim())
             .putString(KEY_NOTION_TARGET_TITLE, settings.notionTargetTitle.trim())
             .putBoolean(KEY_NOTION_TARGET_IS_DB, settings.notionTargetIsDatabase)
+            .putString(KEY_NOTION_OAUTH_CLIENT_ID, settings.notionOAuthClientId.trim())
+            .putString(KEY_NOTION_OAUTH_CLIENT_SECRET, settings.notionOAuthClientSecret.trim())
+            .putString(KEY_NOTION_USER_EMAIL, settings.notionUserEmail.trim())
+            .putString(KEY_NOTION_AUTH_METHOD, settings.notionAuthMethod.trim())
             .putBoolean(KEY_STYLUS_ONLY, settings.stylusOnlyDefault)
             .putString(KEY_VISUAL_STYLE, settings.visualStyle.name)
             .putString(KEY_CUSTOM_COLORS, settings.customColorsCsv)
@@ -277,8 +308,12 @@ class SecureSettingsStore(context: Context) {
         prefs.edit()
             .remove(KEY_GOOGLE_EMAIL)
             .remove(KEY_GOOGLE_NAME)
+            .remove(KEY_GOOGLE_AUTH_MODE)
             .remove(KEY_GEMINI_API_KEY)
             .remove(KEY_DRIVE_OAUTH_TOKEN)
+            .remove(KEY_DRIVE_CLIENT_SECRET)
+            .remove(KEY_GOOGLE_REFRESH_TOKEN)
+            .remove(KEY_GOOGLE_EXPIRES_AT)
             .remove(KEY_DRIVE_CLOUD_FOLDER_ID)
             .remove(KEY_NOTION_ENABLED)
             .remove(KEY_NOTION_TOKEN)
@@ -286,6 +321,10 @@ class SecureSettingsStore(context: Context) {
             .remove(KEY_NOTION_TARGET_ID)
             .remove(KEY_NOTION_TARGET_TITLE)
             .remove(KEY_NOTION_TARGET_IS_DB)
+            .remove(KEY_NOTION_OAUTH_CLIENT_ID)
+            .remove(KEY_NOTION_OAUTH_CLIENT_SECRET)
+            .remove(KEY_NOTION_USER_EMAIL)
+            .remove(KEY_NOTION_AUTH_METHOD)
             .apply()
     }
 
@@ -294,6 +333,7 @@ class SecureSettingsStore(context: Context) {
         private const val FALLBACK_PREFS_NAME = "inknotes_fallback_prefs"
         private const val KEY_GOOGLE_EMAIL = "google_email"
         private const val KEY_GOOGLE_NAME = "google_name"
+        private const val KEY_GOOGLE_AUTH_MODE = "google_auth_mode"
         private const val KEY_GOOGLE_AI_SCOPE = "google_ai_scope"
         private const val KEY_GEMINI_API_KEY = "gemini_api_key"
         private const val KEY_GEMINI_MODEL = "gemini_model"
@@ -301,6 +341,9 @@ class SecureSettingsStore(context: Context) {
         private const val KEY_DRIVE_FOLDER_NAME = "drive_folder_name"
         private const val KEY_DRIVE_OAUTH_TOKEN = "drive_oauth_token"
         private const val KEY_DRIVE_CLIENT_ID = "drive_client_id"
+        private const val KEY_DRIVE_CLIENT_SECRET = "drive_client_secret"
+        private const val KEY_GOOGLE_REFRESH_TOKEN = "google_refresh_token"
+        private const val KEY_GOOGLE_EXPIRES_AT = "google_expires_at_ms"
         private const val KEY_DRIVE_CLOUD_FOLDER_ID = "drive_cloud_folder_id"
         private const val KEY_NOTION_ENABLED = "notion_sync_enabled"
         private const val KEY_NOTION_AUTO_DEFAULT = "notion_auto_default"
@@ -309,6 +352,10 @@ class SecureSettingsStore(context: Context) {
         private const val KEY_NOTION_TARGET_ID = "notion_target_id"
         private const val KEY_NOTION_TARGET_TITLE = "notion_target_title"
         private const val KEY_NOTION_TARGET_IS_DB = "notion_target_is_db"
+        private const val KEY_NOTION_OAUTH_CLIENT_ID = "notion_oauth_client_id"
+        private const val KEY_NOTION_OAUTH_CLIENT_SECRET = "notion_oauth_client_secret"
+        private const val KEY_NOTION_USER_EMAIL = "notion_user_email"
+        private const val KEY_NOTION_AUTH_METHOD = "notion_auth_method"
         private const val KEY_STYLUS_ONLY = "stylus_only_default"
         private const val KEY_VISUAL_STYLE = "visual_style"
         private const val KEY_CUSTOM_COLORS = "custom_colors_csv"

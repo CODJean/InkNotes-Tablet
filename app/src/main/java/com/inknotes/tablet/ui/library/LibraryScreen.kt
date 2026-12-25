@@ -124,6 +124,9 @@ fun LibraryScreen(
     onRefreshDriveCloud: () -> Unit,
     onDownloadCloudFile: (DriveRemoteFile) -> Unit,
     onUpdateNotionConfig: (Boolean, String, Boolean) -> Unit,
+    onStartNotionBrowserOAuth: (String, String) -> Unit,
+    onStartNotionInAppOAuth: (String, String) -> Unit,
+    onSaveNotionOAuthConfig: (String, String) -> Unit,
     onVerifyNotionAndLoadTargets: (String) -> Unit,
     onSelectNotionTarget: (NotionTarget) -> Unit,
     onDisconnectNotion: () -> Unit,
@@ -359,6 +362,9 @@ fun LibraryScreen(
                     modifier = Modifier.fillMaxSize().padding(innerPadding),
                     state = state,
                     onUpdateNotionConfig = onUpdateNotionConfig,
+                    onStartNotionBrowserOAuth = onStartNotionBrowserOAuth,
+                    onStartNotionInAppOAuth = onStartNotionInAppOAuth,
+                    onSaveNotionOAuthConfig = onSaveNotionOAuthConfig,
                     onVerifyAndLoadTargets = onVerifyNotionAndLoadTargets,
                     onSelectTarget = onSelectNotionTarget,
                     onDisconnectNotion = onDisconnectNotion,
@@ -708,14 +714,19 @@ private fun GoogleDriveLibraryPane(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("2. Sincronización en la Nube (Google Drive API v3)", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                        val connected = state.settings.isGoogleSignedIn || state.settings.driveOAuthAccessToken.isNotBlank()
+                        val cloudReady = state.settings.hasDriveCloudOAuth
                         Text(
                             when {
-                                state.settings.isGoogleSignedIn -> "Conectado como ${state.settings.googleAccountEmail} · Carpeta: \"InkNotes Cuadernos\""
-                                connected -> "Token configurado · Carpeta: \"InkNotes Cuadernos\""
-                                else -> "Inicia sesión con tu cuenta de Google en 1 toque para sincronizar tus cuadernos en la nube."
+                                cloudReady && state.settings.isGoogleSignedIn ->
+                                    "OAuth nube activo (${state.settings.googleAccountEmail}) · Carpeta: \"InkNotes Cuadernos\""
+                                cloudReady ->
+                                    "Token OAuth configurado · Carpeta: \"InkNotes Cuadernos\""
+                                state.settings.isGoogleSignedIn ->
+                                    "Cuenta vinculada (${state.settings.googleAccountEmail}). Usa la Carpeta Directa arriba o activa OAuth 2.0 PKCE en Cuenta."
+                                else ->
+                                    "Inicia sesión con tu cuenta Google o vincula una carpeta directa de Drive arriba."
                             },
-                            color = if (connected) InkSuccess else MaterialTheme.colorScheme.onSurfaceVariant
+                            color = if (cloudReady) InkSuccess else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

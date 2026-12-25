@@ -12,6 +12,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
+import java.util.Base64
 import java.util.Date
 import java.util.Locale
 
@@ -25,6 +26,22 @@ data class NotionSyncResult(
     val pageId: String,
     val url: String,
     val messageEs: String
+)
+
+data class NotionOAuthSession(
+    val accessToken: String,
+    val workspaceName: String,
+    val workspaceId: String,
+    val botId: String,
+    val ownerName: String,
+    val ownerEmail: String,
+    val duplicatedTemplateId: String?
+)
+
+data class NotionProfileInfo(
+    val workspaceName: String,
+    val ownerName: String,
+    val ownerEmail: String
 )
 
 /**
@@ -173,6 +190,30 @@ class NotionSyncManager(
             return blocks
         }
 
+        fun buildBasicAuthHeader(clientId: String, clientSecret: String): String {
+            val raw = "${clientId.trim()}:${clientSecret.trim()}".toByteArray(Charsets.UTF_8)
+            return "Basic ${Base64.getEncoder().encodeToString(raw)}"
+        }
+
+        fun parseOAuthTokenResponse(rawJson: String): NotionOAuthSession {
+            val obj = JSONObject(rawJson)
+            val accessToken = obj.optString("access_token").trim()
+            require(accessToken.isNotBlank()) { "Notion no devolvió un access_token válido." }
+            val userObj = obj.optJSONObject("owner")?.optJSONObject("user")
+            val ownerName = userObj?.optString("name").orEmpty()
+            val ownerEmail = userObj?.optJSONObject("person")?.optString("email").orEmpty()
+            val duplicated = obj.optString("duplicated_template_id").takeIf { it.isNotBlank() && it != "null" }
+            return NotionOAuthSession(
+                accessToken = accessToken,
+                workspaceName = obj.optString("workspace_name").ifBlank { "Workspace Notion" },
+                workspaceId = obj.optString("workspace_id"),
+                botId = obj.optString("bot_id"),
+                ownerName = ownerName,
+                ownerEmail = ownerEmail,
+                duplicatedTemplateId = duplicated
+            )
+        }
+
         fun shouldAutoSync(
             notionSyncEnabled: Boolean,
             notionToken: String,
@@ -195,17 +236,57 @@ class NotionSyncManager(
         .header("Authorization", "Bearer $token")
         .header("Notion-Version", NOTION_VERSION)
 
-    suspend fun verifyConnection(rawToken: String): String = withContext(Dispatchers.IO) {
+    suspend fun exchangeOAuthCode(
+        clientId: String,
+        clientSecret: String,
+        code: String,
+        redirectUri: String
+    ): NotionOAuthSession = withContext(Dispatchers.IO) {
+        val cleanId = clientId.trim()
+        val cleanSecret = clientSecret.trim()
+        require(cleanId.isNotEmpty() && cleanSecret.isNotEmpty()) {
+            "Configura primero OAuth Client ID y Client Secret de Notion."
+        }
+        val payload = JSONObject()
+            .put("grant_type", "authorization_code")
+            .put("code", code.trim())
+            .put("redirect_uri", redirectUri)
+        val req = Request.Builder()
+            .url("$NOTION_API_BASE/oauth/token")
+            .header("Authorization", buildBasicAuthHeader(cleanId, cleanSecret))
+            .header("Notion-Version", NOTION_VERSION)
+            .post(payload.toString().toRequestBody(JSON_MEDIA))
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            checkNotionStatus(resp.code, raw)
+            parseOAuthTokenResponse(raw)
+        }
+    }
+
+    suspend fun verifyConnectionProfile(rawToken: String): NotionProfileInfo = withContext(Dispatchers.IO) {
         val token = cleanToken(rawToken)
         val req = baseRequest("/users/me", token).get().build()
         httpClient.newCall(req).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
             checkNotionStatus(resp.code, raw)
             val obj = JSONObject(raw)
-            obj.optJSONObject("bot")?.optString("workspace_name")?.takeIf { it.isNotBlank() }
+            val botObj = obj.optJSONObject("bot")
+            val userObj = botObj?.optJSONObject("owner")?.optJSONObject("user")
+            val workspaceName = botObj?.optString("workspace_name")?.takeIf { it.isNotBlank() }
                 ?: obj.optString("name").ifBlank { "Workspace Notion conectado" }
+            val ownerName = userObj?.optString("name").orEmpty()
+            val ownerEmail = userObj?.optJSONObject("person")?.optString("email").orEmpty()
+            NotionProfileInfo(
+                workspaceName = workspaceName,
+                ownerName = ownerName,
+                ownerEmail = ownerEmail
+            )
         }
     }
+
+    suspend fun verifyConnection(rawToken: String): String =
+        verifyConnectionProfile(rawToken).workspaceName
 
     suspend fun searchTargets(rawToken: String): List<NotionTarget> = withContext(Dispatchers.IO) {
         val token = cleanToken(rawToken)

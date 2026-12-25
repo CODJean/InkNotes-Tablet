@@ -25,6 +25,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTask"
             android:hardwareAccelerated="true"
             android:resizeableActivity="true"
             android:windowSoftInputMode="adjustResize"
@@ -47,6 +48,9 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data
                     android:host="notion-callback"
+                    android:scheme="inknotes" />
+                <data
+                    android:host="auth-complete"
                     android:scheme="inknotes" />
             </intent-filter>
         </activity>

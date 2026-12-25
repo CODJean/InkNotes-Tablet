@@ -17,6 +17,8 @@ import com.inknotes.tablet.ai.SummaryResult
 import com.inknotes.tablet.ai.SummaryScope
 import com.inknotes.tablet.ai.SummaryStyle
 import com.inknotes.tablet.auth.GoogleAuthManager
+import com.inknotes.tablet.auth.LocalOAuthLoopbackServer
+import com.inknotes.tablet.auth.OAuthPkceHelper
 import com.inknotes.tablet.canvas.PaperRenderer
 import com.inknotes.tablet.data.AppSettings
 import com.inknotes.tablet.data.NotebookRepository
@@ -81,6 +83,14 @@ data class PendingRegionCapture(
     val sourceRect: RectF
 )
 
+data class NotionInAppAuthRequest(
+    val authorizeUrl: String,
+    val state: String,
+    val redirectUri: String,
+    val clientId: String,
+    val clientSecret: String
+)
+
 data class UiState(
     val isLoading: Boolean = true,
     val library: LibraryIndex = LibraryIndex(),
@@ -123,6 +133,7 @@ data class UiState(
     val aiError: String? = null,
 
     // Google Drive state
+    val isAuthenticatingGoogle: Boolean = false,
     val isSyncingDrive: Boolean = false,
     val driveFiles: List<DriveRemoteFile> = emptyList(),
     val driveStatusMessage: String? = null,
@@ -131,6 +142,7 @@ data class UiState(
     val isSyncingNotion: Boolean = false,
     val notionTargets: List<NotionTarget> = emptyList(),
     val notionStatusMessage: String? = null,
+    val notionInAppAuthRequest: NotionInAppAuthRequest? = null,
 
     // Temporary notifications & overlays
     val toastMessage: String? = null,
@@ -165,6 +177,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var saveJob: Job? = null
     private var tileJob: Job? = null
     private var notionAutoSyncJob: Job? = null
+    private var oauthFlowJob: Job? = null
+    private var pendingNotionOAuthContext: NotionInAppAuthRequest? = null
 
     init {
         viewModelScope.launch {
@@ -184,6 +198,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        oauthFlowJob?.cancel()
+        LocalOAuthLoopbackServer.cancelActive()
         pdfManager.close()
         photoBitmapCache.values.forEach { if (!it.isRecycled) it.recycle() }
         photoBitmapCache.clear()
@@ -211,7 +227,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun selectSection(section: LibrarySection) {
         _uiState.update { it.copy(selectedSection = section, selectedFolderId = null) }
         val s = _uiState.value.settings
-        if (section == LibrarySection.GOOGLE_DRIVE && (s.isGoogleSignedIn || s.driveOAuthAccessToken.isNotBlank())) {
+        if (section == LibrarySection.GOOGLE_DRIVE && s.hasDriveCloudOAuth) {
             refreshDriveCloudFiles()
         }
     }
@@ -1435,8 +1451,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             runCatching {
                 val oauthToken = GoogleAuthManager.getValidAccessToken(
                     context = getApplication(),
-                    fallbackStoredToken = settings.driveOAuthAccessToken,
-                    includeAiScope = true
+                    settings = settings,
+                    includeAiScope = true,
+                    onTokenRefreshed = ::persistRefreshedGoogleToken
                 )
                 summarizer.summarizeNotebookPages(
                     apiKey = settings.geminiApiKey,
@@ -1547,33 +1564,157 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         return if (s.e2eeBackupEnabled && s.e2eeBackupPassphrase.length >= 6) s.e2eeBackupPassphrase else null
     }
 
-    fun onGoogleAccountConnected(email: String, displayName: String, accessToken: String?) {
+    private fun persistRefreshedGoogleToken(newAccessToken: String, newExpiresAtMs: Long) {
+        val updated = _uiState.value.settings.copy(
+            driveOAuthAccessToken = newAccessToken,
+            googleOAuthExpiresAtMs = newExpiresAtMs
+        )
+        settingsStore.save(updated)
+        _uiState.update { it.copy(settings = updated) }
+    }
+
+    fun onGoogleAccountConnected(
+        email: String,
+        displayName: String,
+        accessToken: String?,
+        authMode: String = "PLAY_SERVICES"
+    ) {
         val current = _uiState.value.settings
         val updated = current.copy(
             googleAccountEmail = email,
-            googleAccountName = displayName,
+            googleAccountName = displayName.ifBlank { OAuthPkceHelper.deriveDisplayNameFromEmail(email) },
+            googleAuthMode = authMode,
             driveOAuthAccessToken = accessToken?.takeIf { it.isNotBlank() } ?: current.driveOAuthAccessToken
         )
         settingsStore.save(updated)
         _uiState.update { it.copy(settings = updated) }
         showToast("Sesión iniciada con Google: $email")
-        if (_uiState.value.selectedSection == LibrarySection.GOOGLE_DRIVE) {
+        if (_uiState.value.selectedSection == LibrarySection.GOOGLE_DRIVE && updated.hasDriveCloudOAuth) {
             refreshDriveCloudFiles()
         }
     }
 
+    fun onGoogleDeviceAccountConnected(email: String) {
+        val cleanEmail = email.trim()
+        if (cleanEmail.isEmpty()) return
+        val current = _uiState.value.settings
+        val updated = current.copy(
+            googleAccountEmail = cleanEmail,
+            googleAccountName = OAuthPkceHelper.deriveDisplayNameFromEmail(cleanEmail),
+            googleAuthMode = "DEVICE_ACCOUNT"
+        )
+        settingsStore.save(updated)
+        _uiState.update { it.copy(settings = updated) }
+        showToast("Cuenta Google vinculada: $cleanEmail")
+    }
+
+    fun startGooglePkceSignIn(
+        clientId: String,
+        clientSecret: String,
+        openBrowserUrl: (String) -> Unit
+    ) {
+        val cleanId = clientId.trim()
+        val cleanSecret = clientSecret.trim()
+        if (cleanId.isEmpty()) {
+            showToast("Introduce tu OAuth Client ID de Google (tipo Escritorio / Desktop).")
+            return
+        }
+        val savedClient = _uiState.value.settings.copy(
+            driveOAuthClientId = cleanId,
+            driveOAuthClientSecret = cleanSecret
+        )
+        settingsStore.save(savedClient)
+        _uiState.update { it.copy(settings = savedClient, isAuthenticatingGoogle = true) }
+
+        oauthFlowJob?.cancel()
+        oauthFlowJob = viewModelScope.launch {
+            runCatching {
+                val loopback = LocalOAuthLoopbackServer.bind(
+                    preferredPort = 0,
+                    path = OAuthPkceHelper.GOOGLE_LOOPBACK_PATH,
+                    useLocalhostHostName = false
+                )
+                val verifier = OAuthPkceHelper.generateCodeVerifier()
+                val challenge = OAuthPkceHelper.computeS256Challenge(verifier)
+                val state = OAuthPkceHelper.generateState()
+                val authUrl = OAuthPkceHelper.buildGoogleAuthorizeUrl(
+                    clientId = cleanId,
+                    redirectUri = loopback.redirectUri,
+                    state = state,
+                    codeChallenge = challenge,
+                    includeAiScope = true,
+                    loginHint = savedClient.googleAccountEmail
+                )
+                withContext(Dispatchers.Main) { openBrowserUrl(authUrl) }
+                val callbackUri = loopback.awaitCallbackUri()
+                val code = OAuthPkceHelper.parseCallbackQuery(callbackUri, state)
+                GoogleAuthManager.exchangePkceCode(
+                    clientId = cleanId,
+                    clientSecret = cleanSecret,
+                    code = code,
+                    codeVerifier = verifier,
+                    redirectUri = loopback.redirectUri
+                )
+            }.onSuccess { session ->
+                val current = _uiState.value.settings
+                val updated = current.copy(
+                    googleAccountEmail = session.email.ifBlank { current.googleAccountEmail },
+                    googleAccountName = session.displayName.ifBlank { current.googleAccountName },
+                    googleAuthMode = "OAUTH_PKCE",
+                    driveOAuthAccessToken = session.accessToken,
+                    googleOAuthRefreshToken = session.refreshToken.ifBlank { current.googleOAuthRefreshToken },
+                    googleOAuthExpiresAtMs = session.expiresAtEpochMs
+                )
+                settingsStore.save(updated)
+                _uiState.update { it.copy(settings = updated, isAuthenticatingGoogle = false) }
+                showToast("✓ Sesión OAuth de Google activa (${updated.googleAccountEmail}).")
+                if (_uiState.value.selectedSection == LibrarySection.GOOGLE_DRIVE) {
+                    refreshDriveCloudFiles()
+                }
+            }.onFailure { err ->
+                LocalOAuthLoopbackServer.cancelActive()
+                _uiState.update { it.copy(isAuthenticatingGoogle = false) }
+                showToast(err.message ?: "No se pudo completar el inicio de sesión OAuth con Google.")
+            }
+        }
+    }
+
+    fun saveQuickGeminiApiKey(rawKey: String) {
+        val clean = rawKey.trim()
+        if (clean.length < 12) {
+            showToast("El portapapeles no contiene una clave de Google AI Studio válida.")
+            return
+        }
+        val updated = _uiState.value.settings.copy(geminiApiKey = clean)
+        settingsStore.save(updated)
+        _uiState.update { it.copy(settings = updated) }
+        showToast("✓ IA Gemini activada correctamente.")
+    }
+
     fun signOutGoogleAccount() {
         val currentToken = _uiState.value.settings.driveOAuthAccessToken
+        oauthFlowJob?.cancel()
+        LocalOAuthLoopbackServer.cancelActive()
         viewModelScope.launch {
             GoogleAuthManager.signOutAndRevoke(getApplication(), currentToken)
             val updated = _uiState.value.settings.copy(
                 googleAccountEmail = "",
                 googleAccountName = "",
+                googleAuthMode = "",
                 driveOAuthAccessToken = "",
+                googleOAuthRefreshToken = "",
+                googleOAuthExpiresAtMs = 0L,
                 driveCloudFolderId = ""
             )
             settingsStore.save(updated)
-            _uiState.update { it.copy(settings = updated, driveFiles = emptyList(), driveStatusMessage = null) }
+            _uiState.update {
+                it.copy(
+                    settings = updated,
+                    isAuthenticatingGoogle = false,
+                    driveFiles = emptyList(),
+                    driveStatusMessage = null
+                )
+            }
             showToast("Sesión de Google cerrada y acceso revocado.")
         }
     }
@@ -1609,6 +1750,196 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun saveNotionOAuthClientConfig(clientId: String, clientSecret: String) {
+        val updated = _uiState.value.settings.copy(
+            notionOAuthClientId = clientId.trim(),
+            notionOAuthClientSecret = clientSecret.trim()
+        )
+        settingsStore.save(updated)
+        _uiState.update { it.copy(settings = updated) }
+    }
+
+    fun startNotionBrowserOAuth(
+        clientId: String,
+        clientSecret: String,
+        openBrowserUrl: (String) -> Unit
+    ) {
+        val cleanId = clientId.trim()
+        val cleanSecret = clientSecret.trim()
+        if (cleanId.isEmpty() || cleanSecret.isEmpty()) {
+            showToast("Introduce el OAuth Client ID y Client Secret de tu app pública de Notion.")
+            return
+        }
+        saveNotionOAuthClientConfig(cleanId, cleanSecret)
+        _uiState.update { it.copy(isSyncingNotion = true, notionStatusMessage = "Esperando autorización en Notion…", notionInAppAuthRequest = null) }
+
+        oauthFlowJob?.cancel()
+        oauthFlowJob = viewModelScope.launch {
+            runCatching {
+                val loopback = LocalOAuthLoopbackServer.bind(
+                    preferredPort = OAuthPkceHelper.NOTION_LOOPBACK_PORT,
+                    path = OAuthPkceHelper.NOTION_LOOPBACK_PATH,
+                    useLocalhostHostName = true
+                )
+                val state = OAuthPkceHelper.generateState()
+                val authUrl = OAuthPkceHelper.buildNotionAuthorizeUrl(
+                    clientId = cleanId,
+                    redirectUri = loopback.redirectUri,
+                    state = state
+                )
+                pendingNotionOAuthContext = NotionInAppAuthRequest(
+                    authorizeUrl = authUrl,
+                    state = state,
+                    redirectUri = loopback.redirectUri,
+                    clientId = cleanId,
+                    clientSecret = cleanSecret
+                )
+                withContext(Dispatchers.Main) { openBrowserUrl(authUrl) }
+                val callbackUri = loopback.awaitCallbackUri()
+                val code = OAuthPkceHelper.parseCallbackQuery(callbackUri, state)
+                Triple(code, loopback.redirectUri, cleanId to cleanSecret)
+            }.onSuccess { (code, redirectUri, creds) ->
+                pendingNotionOAuthContext = null
+                completeNotionOAuthExchange(creds.first, creds.second, code, redirectUri)
+            }.onFailure { err ->
+                pendingNotionOAuthContext = null
+                LocalOAuthLoopbackServer.cancelActive()
+                _uiState.update {
+                    it.copy(
+                        isSyncingNotion = false,
+                        notionStatusMessage = err.message ?: "No se pudo completar el inicio de sesión en Notion."
+                    )
+                }
+            }
+        }
+    }
+
+    fun startNotionInAppWebViewOAuth(clientId: String, clientSecret: String) {
+        val cleanId = clientId.trim()
+        val cleanSecret = clientSecret.trim()
+        if (cleanId.isEmpty() || cleanSecret.isEmpty()) {
+            showToast("Introduce el OAuth Client ID y Client Secret de Notion.")
+            return
+        }
+        saveNotionOAuthClientConfig(cleanId, cleanSecret)
+        oauthFlowJob?.cancel()
+        LocalOAuthLoopbackServer.cancelActive()
+        val state = OAuthPkceHelper.generateState()
+        val redirectUri = OAuthPkceHelper.NOTION_LOOPBACK_REDIRECT_URI
+        val req = NotionInAppAuthRequest(
+            authorizeUrl = OAuthPkceHelper.buildNotionAuthorizeUrl(
+                clientId = cleanId,
+                redirectUri = redirectUri,
+                state = state
+            ),
+            state = state,
+            redirectUri = redirectUri,
+            clientId = cleanId,
+            clientSecret = cleanSecret
+        )
+        pendingNotionOAuthContext = req
+        _uiState.update { it.copy(notionInAppAuthRequest = req, notionStatusMessage = null) }
+    }
+
+    fun dismissNotionInAppWebViewOAuth() {
+        pendingNotionOAuthContext = null
+        _uiState.update { it.copy(notionInAppAuthRequest = null) }
+    }
+
+    fun onNotionWebViewCallbackIntercepted(callbackUrl: String) {
+        val req = _uiState.value.notionInAppAuthRequest ?: pendingNotionOAuthContext ?: return
+        _uiState.update { it.copy(notionInAppAuthRequest = null, isSyncingNotion = true, notionStatusMessage = "Conectando con Notion…") }
+        pendingNotionOAuthContext = null
+        viewModelScope.launch {
+            runCatching {
+                val code = OAuthPkceHelper.parseCallbackQuery(callbackUrl, req.state)
+                completeNotionOAuthExchange(req.clientId, req.clientSecret, code, req.redirectUri)
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isSyncingNotion = false,
+                        notionStatusMessage = err.message ?: "Error al validar respuesta de Notion."
+                    )
+                }
+            }
+        }
+    }
+
+    fun handleNotionDeepLinkCallback(uriString: String) {
+        val pending = pendingNotionOAuthContext
+        if (pending == null) {
+            showToast("Callback de Notion recibido. Inicia sesión desde la pestaña Notion.")
+            return
+        }
+        oauthFlowJob?.cancel()
+        LocalOAuthLoopbackServer.cancelActive()
+        pendingNotionOAuthContext = null
+        _uiState.update { it.copy(notionInAppAuthRequest = null, isSyncingNotion = true) }
+        viewModelScope.launch {
+            runCatching {
+                val code = OAuthPkceHelper.parseCallbackQuery(uriString, pending.state)
+                completeNotionOAuthExchange(pending.clientId, pending.clientSecret, code, pending.redirectUri)
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isSyncingNotion = false,
+                        notionStatusMessage = err.message ?: "No se pudo validar el callback de Notion."
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun completeNotionOAuthExchange(
+        clientId: String,
+        clientSecret: String,
+        code: String,
+        redirectUri: String
+    ) {
+        runCatching {
+            val session = notionManager.exchangeOAuthCode(clientId, clientSecret, code, redirectUri)
+            val targets = notionManager.searchTargets(session.accessToken)
+            session to targets
+        }.onSuccess { (session, targets) ->
+            val current = _uiState.value.settings
+            val autoTarget = when {
+                !session.duplicatedTemplateId.isNullOrBlank() ->
+                    targets.firstOrNull { it.id == session.duplicatedTemplateId }
+                current.notionTargetId.isBlank() -> targets.firstOrNull()
+                else -> targets.firstOrNull { it.id == current.notionTargetId }
+            }
+            val updated = current.copy(
+                notionSyncEnabled = true,
+                notionToken = session.accessToken,
+                notionWorkspaceName = session.workspaceName,
+                notionUserEmail = session.ownerEmail.ifBlank { session.ownerName },
+                notionAuthMethod = "OAUTH",
+                notionTargetId = autoTarget?.id ?: current.notionTargetId,
+                notionTargetTitle = autoTarget?.title ?: current.notionTargetTitle,
+                notionTargetIsDatabase = autoTarget?.isDatabase ?: current.notionTargetIsDatabase
+            )
+            settingsStore.save(updated)
+            _uiState.update {
+                it.copy(
+                    settings = updated,
+                    notionTargets = targets,
+                    isSyncingNotion = false,
+                    notionStatusMessage = if (targets.isEmpty())
+                        "✓ Sesión iniciada en \"${session.workspaceName}\", sin páginas autorizadas aún."
+                    else "✓ Sesión iniciada en \"${session.workspaceName}\" (${targets.size} destino(s))."
+                )
+            }
+            showToast("✓ Conectado a Notion (${session.workspaceName}).")
+        }.onFailure { err ->
+            _uiState.update {
+                it.copy(
+                    isSyncingNotion = false,
+                    notionStatusMessage = err.message ?: "Error al intercambiar código OAuth con Notion."
+                )
+            }
+        }
+    }
+
     fun updateNotionConfig(enabled: Boolean, token: String, autoSyncDefault: Boolean) {
         val updated = _uiState.value.settings.copy(
             notionSyncEnabled = enabled,
@@ -1623,14 +1954,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _uiState.update { it.copy(isSyncingNotion = true, notionStatusMessage = null) }
             runCatching {
-                val workspace = notionManager.verifyConnection(token)
+                val profile = notionManager.verifyConnectionProfile(token)
                 val targets = notionManager.searchTargets(token)
-                workspace to targets
-            }.onSuccess { (workspace, targets) ->
-                val updated = _uiState.value.settings.copy(
+                profile to targets
+            }.onSuccess { (profile, targets) ->
+                val current = _uiState.value.settings
+                val autoTarget = if (current.notionTargetId.isBlank()) targets.firstOrNull() else targets.firstOrNull { it.id == current.notionTargetId }
+                val updated = current.copy(
                     notionSyncEnabled = true,
                     notionToken = token.trim(),
-                    notionWorkspaceName = workspace
+                    notionWorkspaceName = profile.workspaceName,
+                    notionUserEmail = profile.ownerEmail.ifBlank { profile.ownerName },
+                    notionAuthMethod = if (current.notionAuthMethod == "OAUTH") "OAUTH" else "INTEGRATION",
+                    notionTargetId = autoTarget?.id ?: current.notionTargetId,
+                    notionTargetTitle = autoTarget?.title ?: current.notionTargetTitle,
+                    notionTargetIsDatabase = autoTarget?.isDatabase ?: current.notionTargetIsDatabase
                 )
                 settingsStore.save(updated)
                 _uiState.update {
@@ -1639,10 +1977,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         notionTargets = targets,
                         isSyncingNotion = false,
                         notionStatusMessage = if (targets.isEmpty())
-                            "Conectado a \"$workspace\", pero aún no compartes páginas/bases de datos con tu integración."
-                        else "Conectado a \"$workspace\" (${targets.size} destino(s) encontrado(s))."
+                            "Conectado a \"${profile.workspaceName}\", pero aún no compartes páginas/bases de datos con tu integración."
+                        else "Conectado a \"${profile.workspaceName}\" (${targets.size} destino(s) encontrado(s))."
                     )
                 }
+                showToast("✓ Conectado a Notion (${profile.workspaceName}).")
             }.onFailure { err ->
                 _uiState.update {
                     it.copy(isSyncingNotion = false, notionStatusMessage = err.message ?: "Error al conectar con Notion.")
@@ -1663,16 +2002,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun disconnectNotion() {
+        oauthFlowJob?.cancel()
+        LocalOAuthLoopbackServer.cancelActive()
+        pendingNotionOAuthContext = null
         val updated = _uiState.value.settings.copy(
             notionSyncEnabled = false,
             notionToken = "",
             notionWorkspaceName = "",
+            notionUserEmail = "",
+            notionAuthMethod = "",
             notionTargetId = "",
             notionTargetTitle = "",
             notionTargetIsDatabase = false
         )
         settingsStore.save(updated)
-        _uiState.update { it.copy(settings = updated, notionTargets = emptyList(), notionStatusMessage = null) }
+        _uiState.update {
+            it.copy(
+                settings = updated,
+                notionTargets = emptyList(),
+                notionStatusMessage = null,
+                notionInAppAuthRequest = null
+            )
+        }
         showToast("Notion desconectado.")
     }
 
@@ -1789,9 +2140,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             runCatching {
                 val liveToken = GoogleAuthManager.getValidAccessToken(
                     context = getApplication(),
-                    fallbackStoredToken = s.driveOAuthAccessToken,
-                    includeAiScope = false
-                ) ?: error("Inicia sesión con tu cuenta de Google primero (o vincula una carpeta directa).")
+                    settings = s,
+                    includeAiScope = false,
+                    onTokenRefreshed = ::persistRefreshedGoogleToken
+                ) ?: error("Inicia sesión OAuth con tu cuenta de Google primero (o vincula una carpeta directa).")
                 driveManager.uploadNotebookToCloud(
                     accessToken = liveToken,
                     cachedFolderId = s.driveCloudFolderId,
@@ -1829,9 +2181,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             runCatching {
                 val liveToken = GoogleAuthManager.getValidAccessToken(
                     context = getApplication(),
-                    fallbackStoredToken = s.driveOAuthAccessToken,
-                    includeAiScope = false
-                ) ?: error("Inicia sesión con tu cuenta de Google para ver tus archivos en la nube.")
+                    settings = s,
+                    includeAiScope = false,
+                    onTokenRefreshed = ::persistRefreshedGoogleToken
+                ) ?: error("Configura OAuth de Google (o vincula una carpeta directa) para ver tus archivos en la nube.")
                 driveManager.listCloudNotebooks(liveToken, s.driveCloudFolderId)
             }.onSuccess { files ->
                 _uiState.update {
@@ -1854,9 +2207,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             runCatching {
                 val liveToken = GoogleAuthManager.getValidAccessToken(
                     context = getApplication(),
-                    fallbackStoredToken = s.driveOAuthAccessToken,
-                    includeAiScope = false
-                ) ?: error("Inicia sesión con Google primero.")
+                    settings = s,
+                    includeAiScope = false,
+                    onTokenRefreshed = ::persistRefreshedGoogleToken
+                ) ?: error("Inicia sesión OAuth con Google primero.")
                 driveManager.downloadAndImportBundle(liveToken, remoteFile.id, activeBackupPassphrase())
             }.onSuccess { imported ->
                 refreshLibrary()

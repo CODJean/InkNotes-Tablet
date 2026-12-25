@@ -4,7 +4,18 @@ Aplicación nativa de Android (**Kotlin + Jetpack Compose + Hardware-Accelerated
 
 ## Descargar APK
 
-- **[Descargar InkNotes-Tablet.apk (v1.4.0)](https://github.com/CODJean/InkNotes-Tablet/releases/download/v1.4.0/InkNotes-Tablet.apk)**
+- **[Descargar InkNotes-Tablet.apk (v1.4.1)](https://github.com/CODJean/InkNotes-Tablet/releases/download/v1.4.1/InkNotes-Tablet.apk)**
+
+## Novedades en `v1.4.1`
+
+- **Corrección del error `Google Sign-In` (`ApiException: 10`)**:
+  - Ahora, cuando Google Play Services no tiene registrado el cliente OAuth SHA-1 del dispositivo, InkNotes abre automáticamente el **selector nativo de cuentas Google del sistema** (`AccountManager`), conectando tu cuenta `@gmail.com` sin bloqueos ni mensajes de error de desarrollador.
+  - Desde la tarjeta de cuenta conectada puedes **vincular tu carpeta de Google Drive en 1 toque** (0 claves) y **activar IA Gemini en 2 toques** (abrir Google AI Studio + pegar clave desde el portapapeles, también disponible directamente dentro del panel de Resumen IA).
+  - Se añadió soporte completo de **OAuth 2.0 PKCE en navegador del sistema** (`S256` + servidor loopback `127.0.0.1` + renovación automática con `refresh_token`) para sincronizar con la nube de Drive API v3 sin depender de SHA-1.
+- **Inicio de sesión con Notion (`OAuth 2.0` + ventana integrada)**:
+  - Se reemplazó el campo de token suelto en la pantalla principal de Notion por un flujo limpio de **"Iniciar sesión con Notion"** con soporte **OAuth 2.0 oficial** (navegador externo compatible con Google/Apple/Email y ventana integrada que detecta el callback automáticamente y cambia al navegador si eliges Google/Apple).
+  - Nueva tarjeta de sesión activa en Notion con nombre del workspace, usuario/correo, actualización de páginas, re-autorización y cierre de sesión, más auto-selección de la primera página/base de datos autorizada.
+  - Opción guiada rápida en 2 toques (portapapeles) cuando no se ha configurado todavía una app pública OAuth de Notion (no se incluyen secretos compartidos en el repositorio público).
 
 ## Novedades en `v1.4.0`
 

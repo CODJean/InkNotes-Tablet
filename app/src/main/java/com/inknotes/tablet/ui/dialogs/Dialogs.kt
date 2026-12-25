@@ -32,9 +32,11 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.NoteAdd
+import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.RotateRight
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.AlertDialog
@@ -64,6 +66,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -93,8 +97,11 @@ fun AiSummaryPanel(
     onInsertAsNewPage: () -> Unit,
     onInsertOnCurrentPage: () -> Unit,
     onSignInWithGoogle: () -> Unit,
+    onSaveQuickGeminiKey: (String) -> Unit,
     onOpenSettings: () -> Unit
 ) {
+    val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
     val tab = state.activeTab ?: return
     var selectedScope by remember { mutableStateOf(SummaryScope.CURRENT_PAGE) }
     var selectedStyle by remember { mutableStateOf(SummaryStyle.STUDY_SUMMARY) }
@@ -124,14 +131,47 @@ fun AiSummaryPanel(
         if (!state.settings.hasAiCredentials) {
             Surface(color = Color(0xFFEEF2FF), shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Conecta tu cuenta Google", fontWeight = FontWeight.Bold, color = Color(0xFF1E3A8A))
-                    Text(
-                        "Inicia sesión con Google en 1 toque para resumir PDFs con Gemini sin copiar claves técnicas.",
-                        fontSize = 12.sp,
-                        color = Color(0xFF3730A3)
-                    )
-                    Button(onClick = onSignInWithGoogle, modifier = Modifier.fillMaxWidth()) {
-                        Text("Iniciar sesión con Google")
+                    if (state.settings.isGoogleSignedIn) {
+                        Text(
+                            "¡Hola, ${state.settings.googleAccountName.ifBlank { state.settings.googleAccountEmail }}!",
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF1E3A8A)
+                        )
+                        Text(
+                            "Tu cuenta Google (${state.settings.googleAccountEmail}) está conectada. Activa la IA Gemini gratis en 2 toques:",
+                            fontSize = 12.sp,
+                            color = Color(0xFF3730A3)
+                        )
+                        OutlinedButton(
+                            onClick = { uriHandler.openUri("https://aistudio.google.com/apikey") },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("1. Abrir Google AI Studio")
+                        }
+                        Button(
+                            onClick = {
+                                val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                val clip = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+                                onSaveQuickGeminiKey(clip)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("2. Pegar clave y activar IA")
+                        }
+                    } else {
+                        Text("Conecta tu cuenta Google", fontWeight = FontWeight.Bold, color = Color(0xFF1E3A8A))
+                        Text(
+                            "Inicia sesión con Google para vincular tu cuenta y activar Gemini rápidamente.",
+                            fontSize = 12.sp,
+                            color = Color(0xFF3730A3)
+                        )
+                        Button(onClick = onSignInWithGoogle, modifier = Modifier.fillMaxWidth()) {
+                            Text("Iniciar sesión con Google")
+                        }
                     }
                     TextButton(onClick = onOpenSettings) {
                         Text("Usar API Key manual (opcional)")
@@ -401,15 +441,18 @@ fun DriveSyncDialog(
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("2. Google Drive Cloud API v3", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         Text(
-                            if (state.settings.driveOAuthAccessToken.isNotBlank()) "Token configurado · Carpeta \"InkNotes Cuadernos\""
-                            else "Configura un token OAuth en Ajustes para subir directo a la nube.",
+                            when {
+                                state.settings.hasDriveCloudOAuth -> "OAuth nube activo · Carpeta \"InkNotes Cuadernos\""
+                                state.settings.isGoogleSignedIn -> "Cuenta conectada (${state.settings.googleAccountEmail}). Usa la Carpeta Directa arriba o activa OAuth 2.0 PKCE en Cuenta Google."
+                                else -> "Configura OAuth 2.0 o un token en Ajustes para subir directo a la nube."
+                            },
                             fontSize = 12.sp
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = onOpenSettings) { Text("Ajustes") }
                             Button(
                                 onClick = onSyncToCloudApi,
-                                enabled = state.settings.driveOAuthAccessToken.isNotBlank() && !state.isSyncingDrive
+                                enabled = state.settings.hasDriveCloudOAuth && !state.isSyncingDrive
                             ) {
                                 Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))

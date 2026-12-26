@@ -91,6 +91,93 @@ data class NotionInAppAuthRequest(
     val clientSecret: String
 )
 
+data class ToolSelectionSnapshot(
+    val activeTool: PenTool = PenTool.FOUNTAIN_PEN,
+    val activeStrokeWidth: Float = 4.5f,
+    val activeOpacity: Float = 1.0f,
+    val previousNonEraserTool: PenTool = PenTool.FOUNTAIN_PEN,
+    val previousToolWidth: Float = 4.5f,
+    val previousToolOpacity: Float = 1.0f
+)
+
+object ToolHistoryTracker {
+    fun isEraser(tool: PenTool): Boolean =
+        tool == PenTool.ERASER_STROKE || tool == PenTool.ERASER_AREA
+
+    fun defaultWidthFor(tool: PenTool, fallbackWidth: Float): Float = when (tool) {
+        PenTool.HIGHLIGHTER -> 28f
+        PenTool.BRUSH_PEN -> 8.5f
+        PenTool.CALLIGRAPHY_PEN -> 7.0f
+        PenTool.PENCIL -> 3.8f
+        PenTool.BALLPOINT_PEN -> 3.2f
+        PenTool.FOUNTAIN_PEN -> 4.5f
+        else -> fallbackWidth
+    }
+
+    fun defaultOpacityFor(tool: PenTool): Float = when (tool) {
+        PenTool.HIGHLIGHTER -> 0.38f
+        PenTool.PENCIL -> 0.85f
+        else -> 1.0f
+    }
+
+    fun onSelectTool(current: ToolSelectionSnapshot, tool: PenTool): ToolSelectionSnapshot {
+        val wasEraser = isEraser(current.activeTool)
+        val nextIsEraser = isEraser(tool)
+        val newWidth = defaultWidthFor(tool, current.activeStrokeWidth)
+        val newOpacity = defaultOpacityFor(tool)
+        return when {
+            !wasEraser && nextIsEraser -> current.copy(
+                activeTool = tool,
+                activeStrokeWidth = newWidth,
+                activeOpacity = newOpacity,
+                previousNonEraserTool = current.activeTool,
+                previousToolWidth = current.activeStrokeWidth,
+                previousToolOpacity = current.activeOpacity
+            )
+            wasEraser && nextIsEraser -> current.copy(
+                activeTool = tool,
+                activeStrokeWidth = newWidth,
+                activeOpacity = newOpacity
+            )
+            else -> current.copy(
+                activeTool = tool,
+                activeStrokeWidth = newWidth,
+                activeOpacity = newOpacity,
+                previousNonEraserTool = tool,
+                previousToolWidth = newWidth,
+                previousToolOpacity = newOpacity
+            )
+        }
+    }
+
+    fun onWidthChanged(current: ToolSelectionSnapshot, width: Float): ToolSelectionSnapshot {
+        val clamped = width.coerceIn(0.5f, 60f)
+        return if (isEraser(current.activeTool)) {
+            current.copy(activeStrokeWidth = clamped)
+        } else {
+            current.copy(activeStrokeWidth = clamped, previousToolWidth = clamped)
+        }
+    }
+
+    fun onOpacityChanged(current: ToolSelectionSnapshot, opacity: Float): ToolSelectionSnapshot {
+        val clamped = opacity.coerceIn(0.15f, 1.0f)
+        return if (isEraser(current.activeTool)) {
+            current.copy(activeOpacity = clamped)
+        } else {
+            current.copy(activeOpacity = clamped, previousToolOpacity = clamped)
+        }
+    }
+
+    fun restorePreviousNonEraser(current: ToolSelectionSnapshot): ToolSelectionSnapshot {
+        if (!isEraser(current.activeTool)) return current
+        return current.copy(
+            activeTool = current.previousNonEraserTool,
+            activeStrokeWidth = current.previousToolWidth,
+            activeOpacity = current.previousToolOpacity
+        )
+    }
+}
+
 data class UiState(
     val isLoading: Boolean = true,
     val library: LibraryIndex = LibraryIndex(),
@@ -106,11 +193,15 @@ data class UiState(
 
     // Editor toolbar state
     val isHandwritingEnabled: Boolean = true,
+    val isFloatingToolbarHidden: Boolean = false,
     val stylusOnlyMode: Boolean = false,
     val activeTool: PenTool = PenTool.FOUNTAIN_PEN,
     val activeColorArgb: Long = 0xFF111827,
     val activeStrokeWidth: Float = 4.5f,
     val activeOpacity: Float = 1.0f,
+    val previousNonEraserTool: PenTool = PenTool.FOUNTAIN_PEN,
+    val previousToolWidth: Float = 4.5f,
+    val previousToolOpacity: Float = 1.0f,
     val activeEraserWidth: Float = 26f,
     val activeShapeKind: ShapeKind = ShapeKind.RECTANGLE,
     val pageSyncGeneration: Long = 0L,
@@ -118,6 +209,7 @@ data class UiState(
     val zoomPercent: Int = 100,
     val isPhotoFocused: Boolean = false,
     val selectedElementCount: Int = 0,
+    val hasLassoRegion: Boolean = false,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
 
@@ -479,7 +571,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     activeNotebookId = notebookId,
                     isInEditor = true,
                     isPhotoFocused = false,
-                    zoomPercent = 100
+                    zoomPercent = 100,
+                    selectedElementCount = 0,
+                    hasLassoRegion = false
                 )
             }
             updateUndoRedoFlags()
@@ -500,6 +594,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     isInEditor = true,
                     isPhotoFocused = false,
                     zoomPercent = 100,
+                    selectedElementCount = 0,
+                    hasLassoRegion = false,
                     aiResult = null,
                     aiError = null
                 )
@@ -550,6 +646,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 isPhotoFocused = false,
                 zoomPercent = 100,
                 selectedElementCount = 0,
+                hasLassoRegion = false,
                 activePhotoId = null
             )
         }
@@ -573,6 +670,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 pdfTileBitmap = null,
                 pdfTileWorldRect = null,
                 selectedElementCount = 0,
+                hasLassoRegion = false,
                 activePhotoId = null
             )
         }
@@ -710,30 +808,51 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         showToast(if (next) "Solo Stylus activo (palma rechazada)" else "Escritura con Stylus y dedo")
     }
 
+    private fun UiState.toolSnapshot() = ToolSelectionSnapshot(
+        activeTool = activeTool,
+        activeStrokeWidth = activeStrokeWidth,
+        activeOpacity = activeOpacity,
+        previousNonEraserTool = previousNonEraserTool,
+        previousToolWidth = previousToolWidth,
+        previousToolOpacity = previousToolOpacity
+    )
+
     fun selectTool(tool: PenTool) {
-        val defaultWidth = when (tool) {
-            PenTool.HIGHLIGHTER -> 28f
-            PenTool.BRUSH_PEN -> 8.5f
-            PenTool.CALLIGRAPHY_PEN -> 7.0f
-            PenTool.PENCIL -> 3.8f
-            PenTool.BALLPOINT_PEN -> 3.2f
-            PenTool.FOUNTAIN_PEN -> 4.5f
-            else -> _uiState.value.activeStrokeWidth
-        }
-        val defaultOpacity = when (tool) {
-            PenTool.HIGHLIGHTER -> 0.38f
-            PenTool.PENCIL -> 0.85f
-            else -> 1.0f
-        }
-        _uiState.update {
-            it.copy(
-                activeTool = tool,
-                activeStrokeWidth = defaultWidth,
-                activeOpacity = defaultOpacity,
+        _uiState.update { state ->
+            val next = ToolHistoryTracker.onSelectTool(state.toolSnapshot(), tool)
+            state.copy(
+                activeTool = next.activeTool,
+                activeStrokeWidth = next.activeStrokeWidth,
+                activeOpacity = next.activeOpacity,
+                previousNonEraserTool = next.previousNonEraserTool,
+                previousToolWidth = next.previousToolWidth,
+                previousToolOpacity = next.previousToolOpacity,
                 isHandwritingEnabled = true,
                 isCaptureMode = false
             )
         }
+    }
+
+    fun restorePreviousToolAfterErase() {
+        _uiState.update { state ->
+            if (!ToolHistoryTracker.isEraser(state.activeTool)) return@update state
+            val restored = ToolHistoryTracker.restorePreviousNonEraser(state.toolSnapshot())
+            state.copy(
+                activeTool = restored.activeTool,
+                activeStrokeWidth = restored.activeStrokeWidth,
+                activeOpacity = restored.activeOpacity,
+                isHandwritingEnabled = true,
+                isCaptureMode = false
+            )
+        }
+    }
+
+    fun toggleFloatingToolbarHidden() {
+        _uiState.update { it.copy(isFloatingToolbarHidden = !it.isFloatingToolbarHidden) }
+    }
+
+    fun setFloatingToolbarHidden(hidden: Boolean) {
+        _uiState.update { it.copy(isFloatingToolbarHidden = hidden) }
     }
 
     fun selectColor(colorArgb: Long) {
@@ -757,11 +876,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectStrokeWidth(width: Float) {
-        _uiState.update { it.copy(activeStrokeWidth = width.coerceIn(0.5f, 60f)) }
+        _uiState.update { state ->
+            val next = ToolHistoryTracker.onWidthChanged(state.toolSnapshot(), width)
+            state.copy(
+                activeStrokeWidth = next.activeStrokeWidth,
+                previousToolWidth = next.previousToolWidth
+            )
+        }
     }
 
     fun selectOpacity(opacity: Float) {
-        _uiState.update { it.copy(activeOpacity = opacity.coerceIn(0.15f, 1.0f)) }
+        _uiState.update { state ->
+            val next = ToolHistoryTracker.onOpacityChanged(state.toolSnapshot(), opacity)
+            state.copy(
+                activeOpacity = next.activeOpacity,
+                previousToolOpacity = next.previousToolOpacity
+            )
+        }
     }
 
     fun selectEraserWidth(width: Float) {
@@ -769,12 +900,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun applyBrushPreset(preset: BrushPreset) {
-        _uiState.update {
-            it.copy(
+        _uiState.update { state ->
+            val isEraser = ToolHistoryTracker.isEraser(preset.tool)
+            state.copy(
                 activeTool = preset.tool,
                 activeColorArgb = preset.colorArgb,
                 activeStrokeWidth = preset.width,
                 activeOpacity = preset.opacity,
+                previousNonEraserTool = if (isEraser) state.previousNonEraserTool else preset.tool,
+                previousToolWidth = if (isEraser) state.previousToolWidth else preset.width,
+                previousToolOpacity = if (isEraser) state.previousToolOpacity else preset.opacity,
                 isHandwritingEnabled = true,
                 isCaptureMode = false
             )
@@ -828,6 +963,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateEraseHighlighterOnly(enabled: Boolean) {
         val updated = _uiState.value.settings.copy(eraseHighlighterOnly = enabled)
+        settingsStore.save(updated)
+        _uiState.update { it.copy(settings = updated) }
+    }
+
+    fun updateAutoDeselectEraser(enabled: Boolean) {
+        val updated = _uiState.value.settings.copy(autoDeselectEraser = enabled)
         settingsStore.save(updated)
         _uiState.update { it.copy(settings = updated) }
     }
@@ -917,7 +1058,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectShapeKind(kind: ShapeKind) {
-        _uiState.update { it.copy(activeShapeKind = kind, activeTool = PenTool.SHAPES, isHandwritingEnabled = true) }
+        _uiState.update { state ->
+            state.copy(
+                activeShapeKind = kind,
+                activeTool = PenTool.SHAPES,
+                previousNonEraserTool = PenTool.SHAPES,
+                previousToolWidth = state.activeStrokeWidth,
+                previousToolOpacity = state.activeOpacity,
+                isHandwritingEnabled = true
+            )
+        }
     }
 
     fun setCaptureMode(enabled: Boolean) {
@@ -928,8 +1078,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(zoomPercent = displayPercent, isPhotoFocused = isPhotoFocused) }
     }
 
-    fun onSelectionChanged(count: Int) {
-        _uiState.update { it.copy(selectedElementCount = count) }
+    fun onSelectionChanged(count: Int, hasLassoRegion: Boolean = count > 0) {
+        _uiState.update { it.copy(selectedElementCount = count, hasLassoRegion = hasLassoRegion) }
     }
 
     // -------------------------------------------------------------------------
@@ -1201,7 +1351,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun captureRegion(worldRect: RectF) {
         val page = _uiState.value.activePage ?: return
         val basePdf = _uiState.value.pdfBaseBitmap
-        _uiState.update { it.copy(isCaptureMode = false) }
+        val tilePdf = _uiState.value.pdfTileBitmap
+        val tileRect = _uiState.value.pdfTileWorldRect
+        _uiState.update { it.copy(isCaptureMode = false, selectedElementCount = 0, hasLassoRegion = false) }
         viewModelScope.launch(Dispatchers.IO) {
             val scale = (1400f / maxOf(worldRect.width(), worldRect.height()).coerceAtLeast(1f))
                 .coerceIn(1f, 4f)
@@ -1212,6 +1364,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             c.scale(bmpW / worldRect.width(), bmpH / worldRect.height())
             c.translate(-worldRect.left, -worldRect.top)
             PaperRenderer.drawPageBackground(c, page, basePdf, visibleWorldRect = worldRect)
+            if (tilePdf != null && !tilePdf.isRecycled && tileRect != null && page.pdfPageIndex != null) {
+                c.drawBitmap(tilePdf, null, tileRect, null)
+            }
             PaperRenderer.drawPageElements(c, page, ::loadPhotoBitmap)
 
             val bytes = ByteArrayOutputStream().use { bos ->

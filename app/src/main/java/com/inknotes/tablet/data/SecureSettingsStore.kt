@@ -56,6 +56,7 @@ data class AppSettings(
     val scribbleSensitivity: ScribbleSensitivity = ScribbleSensitivity.LOW,
     val autoStraightHighlighter: Boolean = true,
     val eraseHighlighterOnly: Boolean = false,
+    val autoDeselectEraser: Boolean = false,
     val shapeFillEnabled: Boolean = true,
 
     // Natural Illustrated Toolbar customization & palette paging
@@ -216,6 +217,7 @@ class SecureSettingsStore(context: Context) {
             }.getOrDefault(ScribbleSensitivity.LOW),
             autoStraightHighlighter = prefs.getBoolean(KEY_AUTO_STRAIGHT_HL, true),
             eraseHighlighterOnly = prefs.getBoolean(KEY_ERASE_HL_ONLY, false),
+            autoDeselectEraser = prefs.getBoolean(KEY_AUTO_DESELECT_ERASER, false),
             shapeFillEnabled = prefs.getBoolean(KEY_SHAPE_FILL_ENABLED, true),
             toolbarOffsetXDp = prefs.getFloat(KEY_TOOLBAR_OFFSET_X, 0f),
             toolbarOffsetYDp = prefs.getFloat(KEY_TOOLBAR_OFFSET_Y, 10f),
@@ -272,6 +274,7 @@ class SecureSettingsStore(context: Context) {
             .putString(KEY_SCRIBBLE_SENSITIVITY, settings.scribbleSensitivity.name)
             .putBoolean(KEY_AUTO_STRAIGHT_HL, settings.autoStraightHighlighter)
             .putBoolean(KEY_ERASE_HL_ONLY, settings.eraseHighlighterOnly)
+            .putBoolean(KEY_AUTO_DESELECT_ERASER, settings.autoDeselectEraser)
             .putBoolean(KEY_SHAPE_FILL_ENABLED, settings.shapeFillEnabled)
             .putFloat(KEY_TOOLBAR_OFFSET_X, settings.toolbarOffsetXDp)
             .putFloat(KEY_TOOLBAR_OFFSET_Y, settings.toolbarOffsetYDp)
@@ -366,6 +369,7 @@ class SecureSettingsStore(context: Context) {
         private const val KEY_SCRIBBLE_SENSITIVITY = "scribble_sensitivity"
         private const val KEY_AUTO_STRAIGHT_HL = "auto_straight_hl"
         private const val KEY_ERASE_HL_ONLY = "erase_hl_only"
+        private const val KEY_AUTO_DESELECT_ERASER = "auto_deselect_eraser"
         private const val KEY_SHAPE_FILL_ENABLED = "shape_fill_enabled"
         private const val KEY_TOOLBAR_OFFSET_X = "toolbar_offset_x_dp"
         private const val KEY_TOOLBAR_OFFSET_Y = "toolbar_offset_y_dp"

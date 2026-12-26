@@ -60,7 +60,8 @@ class InkCanvasView(context: Context) : View(context) {
         fun onScrollToAdjacentPage(delta: Int)
         fun onRegionCaptured(worldRect: RectF)
         fun onViewportSettled(visibleWorldRect: RectF, currentScale: Float)
-        fun onSelectionChanged(selectedCount: Int)
+        fun onSelectionChanged(selectedCount: Int, hasLassoRegion: Boolean)
+        fun onEraserGestureFinished()
         fun onSmartActionFeedback(messageEs: String)
     }
 
@@ -96,6 +97,7 @@ class InkCanvasView(context: Context) : View(context) {
     private var scribbleToEraseEnabled: Boolean = true
     private var autoStraightHighlighter: Boolean = true
     private var eraseHighlighterOnly: Boolean = false
+    private var autoDeselectEraser: Boolean = false
     private var shapeFillEnabled: Boolean = true
     private var scribbleSensitivity: ScribbleSensitivity = ScribbleSensitivity.LOW
 
@@ -150,6 +152,7 @@ class InkCanvasView(context: Context) : View(context) {
     // Lasso selection & dragging
     private val lassoPathPoints = mutableListOf<PointF>()
     private val selectedIds = mutableSetOf<String>()
+    private var activeLassoBoundsWorld: RectF? = null
     private var isDraggingSelection: Boolean = false
     private var lastDragWorldX: Float = 0f
     private var lastDragWorldY: Float = 0f
@@ -197,6 +200,10 @@ class InkCanvasView(context: Context) : View(context) {
         style = Paint.Style.STROKE
         strokeWidth = 3f
         pathEffect = DashPathEffect(floatArrayOf(14f, 10f), 0f)
+    }
+    private val lassoFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(20, 14, 165, 233)
+        style = Paint.Style.FILL
     }
     private val eraserRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(180, 239, 68, 68)
@@ -342,7 +349,8 @@ class InkCanvasView(context: Context) : View(context) {
             panX = 0f
             panY = 0f
             selectedIds.clear()
-            listener?.onSelectionChanged(0)
+            activeLassoBoundsWorld = null
+            listener?.onSelectionChanged(0, false)
             emitZoomChanged()
             scheduleSettle(100L)
         } else {
@@ -426,7 +434,8 @@ class InkCanvasView(context: Context) : View(context) {
         autoStraightHighlighter: Boolean,
         eraseHighlighterOnly: Boolean,
         shapeFillEnabled: Boolean,
-        scribbleSensitivity: ScribbleSensitivity = ScribbleSensitivity.LOW
+        scribbleSensitivity: ScribbleSensitivity = ScribbleSensitivity.LOW,
+        autoDeselectEraser: Boolean = false
     ) {
         val toolChanged = activeTool != tool
         activeTool = tool
@@ -443,12 +452,14 @@ class InkCanvasView(context: Context) : View(context) {
         this.scribbleToEraseEnabled = scribbleToEraseEnabled
         this.autoStraightHighlighter = autoStraightHighlighter
         this.eraseHighlighterOnly = eraseHighlighterOnly
+        this.autoDeselectEraser = autoDeselectEraser
         this.shapeFillEnabled = shapeFillEnabled
         this.scribbleSensitivity = scribbleSensitivity
 
-        if (toolChanged && tool != PenTool.LASSO && selectedIds.isNotEmpty()) {
+        if (toolChanged && tool != PenTool.LASSO && (selectedIds.isNotEmpty() || activeLassoBoundsWorld != null)) {
             selectedIds.clear()
-            listener?.onSelectionChanged(0)
+            activeLassoBoundsWorld = null
+            listener?.onSelectionChanged(0, false)
             dryCacheDirty = true
         }
         if (!captureMode) {
@@ -526,7 +537,8 @@ class InkCanvasView(context: Context) : View(context) {
             photos = currentPage.photos.filterNot { selectedIds.contains(it.id) }
         )
         selectedIds.clear()
-        listener?.onSelectionChanged(0)
+        activeLassoBoundsWorld = null
+        listener?.onSelectionChanged(0, false)
         currentPage = updated
         isViewportTransforming = false
         dryCacheDirty = true
@@ -535,12 +547,31 @@ class InkCanvasView(context: Context) : View(context) {
     }
 
     fun clearSelection() {
-        if (selectedIds.isNotEmpty()) {
+        if (selectedIds.isNotEmpty() || activeLassoBoundsWorld != null) {
             selectedIds.clear()
-            listener?.onSelectionChanged(0)
+            activeLassoBoundsWorld = null
+            listener?.onSelectionChanged(0, false)
             dryCacheDirty = true
             invalidate()
         }
+    }
+
+    fun captureActiveLassoRegion(): Boolean {
+        val raw = activeLassoBoundsWorld ?: return false
+        val rect = if (isInfiniteCurrentPage()) {
+            RectF(raw)
+        } else {
+            RectF(
+                raw.left.coerceIn(0f, currentPage.width),
+                raw.top.coerceIn(0f, currentPage.height),
+                raw.right.coerceIn(0f, currentPage.width),
+                raw.bottom.coerceIn(0f, currentPage.height)
+            )
+        }
+        if (rect.width() < 16f || rect.height() < 16f) return false
+        clearSelection()
+        listener?.onRegionCaptured(rect)
+        return true
     }
 
     fun getCurrentVisibleWorldRect(): RectF {
@@ -857,6 +888,13 @@ class InkCanvasView(context: Context) : View(context) {
             }
             lassoPaint.strokeWidth = 3f / canvasScale.coerceAtLeast(0.5f)
             canvas.drawPath(path, lassoPaint)
+        } else if (activeTool == PenTool.LASSO) {
+            activeLassoBoundsWorld?.let { bounds ->
+                val radius = 8f / canvasScale.coerceAtLeast(0.5f)
+                lassoPaint.strokeWidth = 3f / canvasScale.coerceAtLeast(0.5f)
+                canvas.drawRoundRect(bounds, radius, radius, lassoFillPaint)
+                canvas.drawRoundRect(bounds, radius, radius, lassoPaint)
+            }
         }
 
         eraserCursorWorld?.let { pt ->
@@ -1045,6 +1083,7 @@ class InkCanvasView(context: Context) : View(context) {
                 releaseDrawingPointer()
             }
             multiTouchPanActive = true
+            eraserCursorWorld = null
             lastTouchX = (event.getX(0) + event.getX(1)) / 2f
             lastTouchY = (event.getY(0) + event.getY(1)) / 2f
             return true
@@ -1100,6 +1139,7 @@ class InkCanvasView(context: Context) : View(context) {
             }
             MotionEvent.ACTION_CANCEL -> {
                 cancelActiveStroke()
+                eraserCursorWorld = null
                 releaseDrawingPointer()
                 multiTouchPanActive = false
             }
@@ -1143,6 +1183,10 @@ class InkCanvasView(context: Context) : View(context) {
             tool == PenTool.ERASER_STROKE || tool == PenTool.ERASER_AREA -> {
                 eraserCursorWorld = null
                 invalidate()
+                val uiToolIsEraser = activeTool == PenTool.ERASER_STROKE || activeTool == PenTool.ERASER_AREA
+                if (autoDeselectEraser && uiToolIsEraser) {
+                    listener?.onEraserGestureFinished()
+                }
             }
             tool == PenTool.SHAPES -> finishShape(event, idx)
             tool == PenTool.LASSO -> finishLasso(event, idx)
@@ -1441,13 +1485,16 @@ class InkCanvasView(context: Context) : View(context) {
 
     private fun beginLasso(event: MotionEvent, idx: Int) {
         val wp = screenToWorld(event.getX(idx), event.getY(idx))
-        if (selectedIds.isNotEmpty() && isPointNearSelection(wp.x, wp.y)) {
+        if (selectedIds.isNotEmpty() &&
+            (activeLassoBoundsWorld?.contains(wp.x, wp.y) == true || isPointNearSelection(wp.x, wp.y))
+        ) {
             isDraggingSelection = true
             lastDragWorldX = wp.x
             lastDragWorldY = wp.y
         } else {
             selectedIds.clear()
-            listener?.onSelectionChanged(0)
+            activeLassoBoundsWorld = null
+            listener?.onSelectionChanged(0, false)
             lassoPathPoints.clear()
             lassoPathPoints.add(wp)
             dryCacheDirty = true
@@ -1482,41 +1529,66 @@ class InkCanvasView(context: Context) : View(context) {
             val minY = lassoPathPoints.minOf { it.y }
             val maxY = lassoPathPoints.maxOf { it.y }
             val bounds = RectF(minX, minY, maxX, maxY)
-            selectedIds.clear()
-            currentPage.strokes.forEach { s ->
-                if (s.points.any { bounds.contains(it.x, it.y) }) selectedIds.add(s.id)
-            }
-            currentPage.shapes.forEach { sh ->
-                if (bounds.contains(sh.startX, sh.startY) || bounds.contains(sh.endX, sh.endY)) {
-                    selectedIds.add(sh.id)
-                }
-            }
-            currentPage.textBoxes.forEach { tb ->
-                if (bounds.contains(tb.x + 20f, tb.y + 20f)) selectedIds.add(tb.id)
-            }
-            currentPage.photos.forEach { ph ->
-                val r = RectF(ph.x, ph.y, ph.x + ph.width, ph.y + ph.height)
-                if (RectF.intersects(bounds, r)) selectedIds.add(ph.id)
-            }
             lassoPathPoints.clear()
-            isViewportTransforming = false
-            dryCacheDirty = true
-            listener?.onSelectionChanged(selectedIds.size)
+            if (bounds.width() >= 16f && bounds.height() >= 16f) {
+                activeLassoBoundsWorld = bounds
+                selectedIds.clear()
+                currentPage.strokes.forEach { s ->
+                    if (s.points.any { bounds.contains(it.x, it.y) }) selectedIds.add(s.id)
+                }
+                currentPage.shapes.forEach { sh ->
+                    val shapeRect = RectF(
+                        min(sh.startX, sh.endX),
+                        min(sh.startY, sh.endY),
+                        max(sh.startX, sh.endX),
+                        max(sh.startY, sh.endY)
+                    )
+                    if (bounds.contains(sh.startX, sh.startY) ||
+                        bounds.contains(sh.endX, sh.endY) ||
+                        RectF.intersects(bounds, shapeRect)
+                    ) {
+                        selectedIds.add(sh.id)
+                    }
+                }
+                currentPage.textBoxes.forEach { tb ->
+                    val tbRect = RectF(tb.x, tb.y, tb.x + tb.width, tb.y + 120f)
+                    if (RectF.intersects(bounds, tbRect)) selectedIds.add(tb.id)
+                }
+                currentPage.photos.forEach { ph ->
+                    val r = RectF(ph.x, ph.y, ph.x + ph.width, ph.y + ph.height)
+                    if (RectF.intersects(bounds, r)) selectedIds.add(ph.id)
+                }
+                isViewportTransforming = false
+                dryCacheDirty = true
+                listener?.onSelectionChanged(selectedIds.size, true)
+            } else {
+                activeLassoBoundsWorld = null
+                selectedIds.clear()
+                listener?.onSelectionChanged(0, false)
+                handleLassoTap(wp)
+            }
         } else {
             lassoPathPoints.clear()
-            val hitPhoto = findPhotoAt(wp.x, wp.y)
-            if (hitPhoto != null) {
-                activePhotoId = hitPhoto.id
-                dryCacheDirty = true
-                listener?.onActivePhotoChanged(hitPhoto)
-                listener?.onPhotoTapped(hitPhoto)
-            } else if (activePhotoId != null) {
-                activePhotoId = null
-                dryCacheDirty = true
-                listener?.onActivePhotoChanged(null)
-            }
+            activeLassoBoundsWorld = null
+            selectedIds.clear()
+            listener?.onSelectionChanged(0, false)
+            handleLassoTap(wp)
         }
         invalidate()
+    }
+
+    private fun handleLassoTap(wp: PointF) {
+        val hitPhoto = findPhotoAt(wp.x, wp.y)
+        if (hitPhoto != null) {
+            activePhotoId = hitPhoto.id
+            dryCacheDirty = true
+            listener?.onActivePhotoChanged(hitPhoto)
+            listener?.onPhotoTapped(hitPhoto)
+        } else if (activePhotoId != null) {
+            activePhotoId = null
+            dryCacheDirty = true
+            listener?.onActivePhotoChanged(null)
+        }
     }
 
     private fun addLaserAt(sx: Float, sy: Float) {
@@ -1754,6 +1826,7 @@ class InkCanvasView(context: Context) : View(context) {
     }
 
     private fun translateSelection(dx: Float, dy: Float) {
+        activeLassoBoundsWorld?.offset(dx, dy)
         currentPage = currentPage.copy(
             strokes = currentPage.strokes.map { s ->
                 if (selectedIds.contains(s.id)) s.copy(points = s.points.map { it.copy(x = it.x + dx, y = it.y + dy) }) else s

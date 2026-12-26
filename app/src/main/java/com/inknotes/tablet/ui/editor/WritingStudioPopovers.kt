@@ -27,7 +27,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material3.AlertDialog
@@ -416,9 +418,11 @@ fun EraserStudioDialog(
     eraseWholeStroke: Boolean,
     eraserWidth: Float,
     eraseHighlighterOnly: Boolean,
+    autoDeselectEraser: Boolean,
     onSelectMode: (wholeStroke: Boolean) -> Unit,
     onWidthChange: (Float) -> Unit,
     onToggleHighlighterOnly: (Boolean) -> Unit,
+    onToggleAutoDeselect: (Boolean) -> Unit,
     onClearPageInk: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -452,6 +456,17 @@ fun EraserStudioDialog(
                     }
                     Switch(checked = eraseHighlighterOnly, onCheckedChange = onToggleHighlighterOnly)
                 }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Volver a la herramienta anterior", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                        Text("Regresa automáticamente a tu lápiz o pluma al terminar de borrar.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(checked = autoDeselectEraser, onCheckedChange = onToggleAutoDeselect)
+                }
                 HorizontalDivider()
                 OutlinedButton(
                     onClick = { onClearPageInk(); onDismiss() },
@@ -464,6 +479,63 @@ fun EraserStudioDialog(
             }
         },
         confirmButton = { Button(onClick = onDismiss) { Text("Listo") } }
+    )
+}
+
+@Composable
+fun LassoStudioDialog(
+    hasLassoRegion: Boolean,
+    selectedCount: Int,
+    onCaptureSelection: () -> Unit,
+    onStartRectangleCapture: () -> Unit,
+    onClearSelection: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Selección y Captura (Lazo)") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    "Rodea cualquier zona de tus apuntes o del PDF para mover los elementos seleccionados o tomar una captura al instante.",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (hasLassoRegion) {
+                    Button(
+                        onClick = { onCaptureSelection(); onDismiss() },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Tomar captura del área seleccionada")
+                    }
+                    if (selectedCount > 0) {
+                        Text(
+                            "$selectedCount elemento(s) seleccionado(s) dentro del lazo.",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    TextButton(
+                        onClick = { onClearSelection(); onDismiss() },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Limpiar selección")
+                    }
+                }
+                OutlinedButton(
+                    onClick = { onStartRectangleCapture(); onDismiss() },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Rounded.Crop, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Recortar rectángulo libre")
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Cerrar") } }
     )
 }
 

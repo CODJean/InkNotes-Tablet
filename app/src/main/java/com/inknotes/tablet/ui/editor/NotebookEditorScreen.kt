@@ -53,6 +53,8 @@ import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -133,6 +135,9 @@ fun NotebookEditorScreen(
     onSelectScribbleSensitivity: (ScribbleSensitivity) -> Unit,
     onToggleAutoStraightHighlighter: (Boolean) -> Unit,
     onToggleEraseHighlighterOnly: (Boolean) -> Unit,
+    onToggleAutoDeselectEraser: (Boolean) -> Unit,
+    onRestorePreviousTool: () -> Unit,
+    onToggleFloatingToolbarHidden: () -> Unit,
     onToggleShapeFill: (Boolean) -> Unit,
     onUpdateToolbarOffset: (Float, Float) -> Unit,
     onResetToolbarPosition: () -> Unit,
@@ -163,7 +168,7 @@ fun NotebookEditorScreen(
     onPhotoTapped: (PhotoElement) -> Unit,
     onRegionCaptured: (RectF) -> Unit,
     onViewportSettled: (RectF, Float) -> Unit,
-    onSelectionChanged: (Int) -> Unit,
+    onSelectionChanged: (Int, Boolean) -> Unit,
     onSmartFeedback: (String) -> Unit,
     onRegisterCanvasRef: (InkCanvasView) -> Unit,
     aiSideSheetContent: @Composable () -> Unit
@@ -189,6 +194,7 @@ fun NotebookEditorScreen(
     var showShapeStudio by remember { mutableStateOf(false) }
     var showSmartAssist by remember { mutableStateOf(false) }
     var showToolbarCustomize by remember { mutableStateOf(false) }
+    var showLassoStudio by remember { mutableStateOf(false) }
 
     // Persistent movable toolbar drag offsets (in px derived from dp)
     var localOffsetXDp by remember { mutableFloatStateOf(state.settings.toolbarOffsetXDp) }
@@ -465,6 +471,15 @@ fun NotebookEditorScreen(
                         Icon(Icons.AutoMirrored.Rounded.NoteAdd, contentDescription = "Añadir página", tint = palette.textPrimary)
                     }
 
+                    // Show / Hide Floating Studio Toolbar Boxes
+                    IconButton(onClick = onToggleFloatingToolbarHidden) {
+                        Icon(
+                            if (state.isFloatingToolbarHidden) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                            contentDescription = if (state.isFloatingToolbarHidden) "Mostrar barra de herramientas" else "Ocultar barra de herramientas",
+                            tint = if (state.isFloatingToolbarHidden) palette.primaryAccent else palette.textPrimary
+                        )
+                    }
+
                     // Distraction-free Clean Canvas Mode toggle (matches reference screenshot!)
                     IconButton(onClick = { cleanCanvasMode = true }) {
                         Icon(Icons.Rounded.Fullscreen, contentDescription = "Lienzo limpio", tint = palette.textPrimary)
@@ -573,8 +588,11 @@ fun NotebookEditorScreen(
                                 override fun onViewportSettled(visibleWorldRect: RectF, currentScale: Float) {
                                     onViewportSettled(visibleWorldRect, currentScale)
                                 }
-                                override fun onSelectionChanged(selectedCount: Int) {
-                                    onSelectionChanged(selectedCount)
+                                override fun onSelectionChanged(selectedCount: Int, hasLassoRegion: Boolean) {
+                                    onSelectionChanged(selectedCount, hasLassoRegion)
+                                }
+                                override fun onEraserGestureFinished() {
+                                    onRestorePreviousTool()
                                 }
                                 override fun onSmartActionFeedback(messageEs: String) {
                                     onSmartFeedback(messageEs)
@@ -619,7 +637,8 @@ fun NotebookEditorScreen(
                             autoStraightHighlighter = state.settings.autoStraightHighlighter,
                             eraseHighlighterOnly = state.settings.eraseHighlighterOnly,
                             shapeFillEnabled = state.settings.shapeFillEnabled,
-                            scribbleSensitivity = state.settings.scribbleSensitivity
+                            scribbleSensitivity = state.settings.scribbleSensitivity,
+                            autoDeselectEraser = state.settings.autoDeselectEraser
                         )
                     }
                 )
@@ -646,63 +665,76 @@ fun NotebookEditorScreen(
                     }
                 }
 
-                // Natural Illustrated Draggable Dual-Capsule Toolbar (matching user reference image!)
+                // Natural Illustrated Draggable Dual-Capsule Toolbar (hideable so nothing covers the page!)
                 if (state.isHandwritingEnabled && !state.isCaptureMode) {
-                    val offXPx = with(density) { localOffsetXDp.dp.roundToPx() }
-                    val offYPx = with(density) { localOffsetYDp.dp.roundToPx() }
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(horizontal = 12.dp)
-                    ) {
-                        NaturalStudioFloatingDock(
-                            visibleTools = visibleTools,
+                    if (!state.isFloatingToolbarHidden) {
+                        val offXPx = with(density) { localOffsetXDp.dp.roundToPx() }
+                        val offYPx = with(density) { localOffsetYDp.dp.roundToPx() }
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(horizontal = 12.dp)
+                        ) {
+                            NaturalStudioFloatingDock(
+                                visibleTools = visibleTools,
+                                activeTool = state.activeTool,
+                                activeShapeKind = state.activeShapeKind,
+                                activeColorArgb = state.activeColorArgb,
+                                activeStrokeWidth = state.activeStrokeWidth,
+                                activeEraserWidth = state.activeEraserWidth,
+                                eraseHighlighterOnly = state.settings.eraseHighlighterOnly,
+                                customColors = customColors,
+                                activePaletteIndex = state.settings.activePaletteIndex,
+                                compact = state.settings.compactToolbar,
+                                offsetXPx = offXPx,
+                                offsetYPx = offYPx,
+                                onDragDelta = { dx, dy ->
+                                    val dxDp = with(density) { dx.toDp().value }
+                                    val dyDp = with(density) { dy.toDp().value }
+                                    val maxXDp = with(density) { (maxWidthPx * 0.42f).toDp().value }
+                                    val maxYDp = with(density) { (maxHeightPx - 110f).coerceAtLeast(80f).toDp().value }
+                                    localOffsetXDp = (localOffsetXDp + dxDp).coerceIn(-maxXDp, maxXDp)
+                                    localOffsetYDp = (localOffsetYDp + dyDp).coerceIn(0f, maxYDp)
+                                },
+                                onDragEnd = { onUpdateToolbarOffset(localOffsetXDp, localOffsetYDp) },
+                                onDoubleTapReset = {
+                                    localOffsetXDp = 0f
+                                    localOffsetYDp = 10f
+                                    onResetToolbarPosition()
+                                },
+                                onSelectTool = { tool ->
+                                    onSelectTool(tool)
+                                    if (tool == PenTool.SHAPES) showShapeStudio = true
+                                },
+                                onOpenActiveToolStudio = {
+                                    when {
+                                        isEraser -> showEraserStudio = true
+                                        state.activeTool == PenTool.SHAPES -> showShapeStudio = true
+                                        state.activeTool == PenTool.LASSO -> showLassoStudio = true
+                                        state.activeTool == PenTool.FOUNTAIN_PEN ||
+                                            state.activeTool == PenTool.BALLPOINT_PEN ||
+                                            state.activeTool == PenTool.CALLIGRAPHY_PEN ||
+                                            state.activeTool == PenTool.BRUSH_PEN ||
+                                            state.activeTool == PenTool.PENCIL ||
+                                            state.activeTool == PenTool.HIGHLIGHTER -> showBrushStudio = true
+                                        else -> showToolbarCustomize = true
+                                    }
+                                },
+                                onOpenCustomize = { showToolbarCustomize = true },
+                                onHideToolbar = onToggleFloatingToolbarHidden,
+                                onSelectColor = onSelectColor,
+                                onOpenColorWheel = { showColorCreator = true },
+                                onSelectPalette = onSelectActivePalette
+                            )
+                        }
+                    } else {
+                        CollapsedToolbarRestorePill(
                             activeTool = state.activeTool,
-                            activeShapeKind = state.activeShapeKind,
                             activeColorArgb = state.activeColorArgb,
-                            activeStrokeWidth = state.activeStrokeWidth,
-                            activeEraserWidth = state.activeEraserWidth,
-                            eraseHighlighterOnly = state.settings.eraseHighlighterOnly,
-                            customColors = customColors,
-                            activePaletteIndex = state.settings.activePaletteIndex,
-                            compact = state.settings.compactToolbar,
-                            offsetXPx = offXPx,
-                            offsetYPx = offYPx,
-                            onDragDelta = { dx, dy ->
-                                val dxDp = with(density) { dx.toDp().value }
-                                val dyDp = with(density) { dy.toDp().value }
-                                val maxXDp = with(density) { (maxWidthPx * 0.42f).toDp().value }
-                                val maxYDp = with(density) { (maxHeightPx - 110f).coerceAtLeast(80f).toDp().value }
-                                localOffsetXDp = (localOffsetXDp + dxDp).coerceIn(-maxXDp, maxXDp)
-                                localOffsetYDp = (localOffsetYDp + dyDp).coerceIn(0f, maxYDp)
-                            },
-                            onDragEnd = { onUpdateToolbarOffset(localOffsetXDp, localOffsetYDp) },
-                            onDoubleTapReset = {
-                                localOffsetXDp = 0f
-                                localOffsetYDp = 10f
-                                onResetToolbarPosition()
-                            },
-                            onSelectTool = { tool ->
-                                onSelectTool(tool)
-                                if (tool == PenTool.SHAPES) showShapeStudio = true
-                            },
-                            onOpenActiveToolStudio = {
-                                when {
-                                    isEraser -> showEraserStudio = true
-                                    state.activeTool == PenTool.SHAPES -> showShapeStudio = true
-                                    state.activeTool == PenTool.FOUNTAIN_PEN ||
-                                        state.activeTool == PenTool.BALLPOINT_PEN ||
-                                        state.activeTool == PenTool.CALLIGRAPHY_PEN ||
-                                        state.activeTool == PenTool.BRUSH_PEN ||
-                                        state.activeTool == PenTool.PENCIL ||
-                                        state.activeTool == PenTool.HIGHLIGHTER -> showBrushStudio = true
-                                    else -> showToolbarCustomize = true
-                                }
-                            },
-                            onOpenCustomize = { showToolbarCustomize = true },
-                            onSelectColor = onSelectColor,
-                            onOpenColorWheel = { showColorCreator = true },
-                            onSelectPalette = onSelectActivePalette
+                            onShowToolbar = onToggleFloatingToolbarHidden,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 10.dp)
                         )
                     }
                 }
@@ -767,28 +799,50 @@ fun NotebookEditorScreen(
                     }
                 }
 
-                // Lasso Selection Delete Chip
-                if (state.selectedElementCount > 0) {
-                    OutlinedButton(
-                        onClick = { canvasRef?.deleteSelectedElements() },
+                // Floating Lasso Selection Action Pill (Capture circled region or delete selected elements)
+                if ((state.hasLassoRegion || state.selectedElementCount > 0) && !state.isCaptureMode) {
+                    val bottomPad = if (state.settings.showBottomMiniPill && !state.isFloatingToolbarHidden) 60.dp else 16.dp
+                    Surface(
+                        color = Color(0xFF23252A).copy(alpha = 0.94f),
+                        shape = RoundedCornerShape(22.dp),
+                        shadowElevation = 8.dp,
+                        border = BorderStroke(1.dp, Color(0xFF3A3D45)),
                         modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(start = 16.dp, bottom = 14.dp)
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = bottomPad)
                     ) {
-                        Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Eliminar (${state.selectedElementCount})", fontSize = 12.sp)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            TextButton(onClick = { canvasRef?.captureActiveLassoRegion() }) {
+                                Icon(Icons.Rounded.CameraAlt, contentDescription = null, tint = Color(0xFF7DD3FC), modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("Tomar captura", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            if (state.selectedElementCount > 0) {
+                                TextButton(onClick = { canvasRef?.deleteSelectedElements() }) {
+                                    Icon(Icons.Rounded.Delete, contentDescription = null, tint = Color(0xFFFCA5A5), modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Eliminar (${state.selectedElementCount})", color = Color(0xFFFECACA), fontSize = 12.sp)
+                                }
+                            }
+                            IconButton(onClick = { canvasRef?.clearSelection() }, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Cancelar selección", tint = Color(0xFFCBD5E1), modifier = Modifier.size(16.dp))
+                            }
+                        }
                     }
                 }
 
-                // Bottom-center quick action pill (Eraser, Undo, Redo — matches reference image!)
-                if (state.settings.showBottomMiniPill && !state.isCaptureMode) {
+                // Bottom-center quick action pill (hidden automatically when floating toolbar boxes are hidden!)
+                if (state.settings.showBottomMiniPill && !state.isFloatingToolbarHidden && !state.isCaptureMode) {
                     BottomQuickActionPill(
                         isEraserActive = isEraser,
                         canUndo = state.canUndo,
                         canRedo = state.canRedo,
                         onToggleEraser = {
-                            if (isEraser) onSelectTool(PenTool.FOUNTAIN_PEN) else onSelectTool(PenTool.ERASER_STROKE)
+                            if (isEraser) onRestorePreviousTool() else onSelectTool(PenTool.ERASER_STROKE)
                         },
                         onUndo = onUndo,
                         onRedo = onRedo,
@@ -888,13 +942,26 @@ fun NotebookEditorScreen(
             eraseWholeStroke = state.activeTool == PenTool.ERASER_STROKE,
             eraserWidth = state.activeEraserWidth,
             eraseHighlighterOnly = state.settings.eraseHighlighterOnly,
+            autoDeselectEraser = state.settings.autoDeselectEraser,
             onSelectMode = { whole ->
                 onSelectTool(if (whole) PenTool.ERASER_STROKE else PenTool.ERASER_AREA)
             },
             onWidthChange = onSelectEraserWidth,
             onToggleHighlighterOnly = onToggleEraseHighlighterOnly,
+            onToggleAutoDeselect = onToggleAutoDeselectEraser,
             onClearPageInk = onClearPageInk,
             onDismiss = { showEraserStudio = false }
+        )
+    }
+
+    if (showLassoStudio) {
+        LassoStudioDialog(
+            hasLassoRegion = state.hasLassoRegion,
+            selectedCount = state.selectedElementCount,
+            onCaptureSelection = { canvasRef?.captureActiveLassoRegion() },
+            onStartRectangleCapture = { onToggleCaptureMode(true) },
+            onClearSelection = { canvasRef?.clearSelection() },
+            onDismiss = { showLassoStudio = false }
         )
     }
 
@@ -947,6 +1014,7 @@ fun NotebookEditorScreen(
                 localOffsetYDp = 420f
                 onUpdateToolbarOffset(0f, 420f)
             },
+            onHideToolbarNow = onToggleFloatingToolbarHidden,
             onDismiss = { showToolbarCustomize = false }
         )
     }

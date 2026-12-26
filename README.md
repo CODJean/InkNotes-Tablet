@@ -4,7 +4,20 @@ Aplicación nativa de Android (**Kotlin + Jetpack Compose + Hardware-Accelerated
 
 ## Descargar APK
 
-- **[Descargar InkNotes-Tablet.apk (v1.4.1)](https://github.com/CODJean/InkNotes-Tablet/releases/download/v1.4.1/InkNotes-Tablet.apk)**
+- **[Descargar InkNotes-Tablet.apk (v1.4.2)](https://github.com/CODJean/InkNotes-Tablet/releases/download/v1.4.2/InkNotes-Tablet.apk)**
+
+## Novedades en `v1.4.2`
+
+- **Ocultar / mostrar los cuadros flotantes de herramientas**:
+  - Botón de contraer (`^`) en la cápsula izquierda, opción **"Ocultar barra flotante ahora"** en *Personalizar* e icono de ojo en la barra superior para ocultar por completo las cápsulas de pinceles, colores y la mini cápsula inferior sin desactivar la escritura.
+  - Cuando están ocultas aparece una pequeña pastilla flotante (`Mostrar barra`) con el nombre y color de la herramienta activa para recuperarlas en 1 toque.
+- **Borrador con retorno automático opcional**:
+  - Nuevo interruptor **"Volver a la herramienta anterior"** dentro del diálogo *Borrador Inteligente* (desactivado por defecto).
+  - Al activarlo, después de borrar un trazo o zona, regresa automáticamente a tu pluma, lápiz o subrayador anterior conservando exactamente su grosor y opacidad (incluso si cambiaste entre *Trazo completo* y *Por zona*).
+- **Captura directa con la herramienta de Selección / Lazo**:
+  - Al rodear cualquier zona del cuaderno o PDF con la herramienta **Lazo**, ahora se mantiene visible el área seleccionada (incluso sobre PDFs sin trazos) y aparece una barra flotante con **"Tomar captura"** (además de *Eliminar* y *Cancelar*).
+  - Al capturar se oculta el borde punteado antes de renderizar la imagen (aprovechando el mosaico PDF nítido si hay zoom) y se abre el menú para insertarla en la página actual, en una nueva página, en **Galería** o en una carpeta elegida.
+  - Tocar el icono activo de **Lazo** también abre el menú rápido *Selección y Captura*.
 
 ## Novedades en `v1.4.1`
 

@@ -38,6 +38,8 @@ import androidx.compose.material.icons.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.AutoFixOff
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DragIndicator
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -141,6 +143,7 @@ fun NaturalStudioFloatingDock(
     onSelectTool: (PenTool) -> Unit,
     onOpenActiveToolStudio: () -> Unit,
     onOpenCustomize: () -> Unit,
+    onHideToolbar: () -> Unit,
     onSelectColor: (Long) -> Unit,
     onOpenColorWheel: () -> Unit,
     onSelectPalette: (Int) -> Unit
@@ -277,9 +280,9 @@ fun NaturalStudioFloatingDock(
 
                 Spacer(Modifier.width(4.dp))
 
-                // Compact width pill + customize gear stacked cleanly
+                // Compact width pill + customize gear + hide button stacked cleanly
                 Column(
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.padding(end = 2.dp)
                 ) {
@@ -303,16 +306,32 @@ fun NaturalStudioFloatingDock(
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
                         )
                     }
-                    IconButton(
-                        onClick = onOpenCustomize,
-                        modifier = Modifier.size(26.dp)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            Icons.Rounded.Tune,
-                            contentDescription = "Personalizar barra",
-                            tint = Color(0xFFCBD5E1),
-                            modifier = Modifier.size(16.dp)
-                        )
+                        IconButton(
+                            onClick = onOpenCustomize,
+                            modifier = Modifier.size(24.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Tune,
+                                contentDescription = "Personalizar barra",
+                                tint = Color(0xFFCBD5E1),
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onHideToolbar,
+                            modifier = Modifier.size(24.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.KeyboardArrowUp,
+                                contentDescription = "Ocultar barra de herramientas",
+                                tint = Color(0xFFCBD5E1),
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -841,6 +860,53 @@ fun RightEdgePageRulerScrubber(
     }
 }
 
+@Composable
+fun CollapsedToolbarRestorePill(
+    activeTool: PenTool,
+    activeColorArgb: Long,
+    onShowToolbar: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = CAPSULE_BG.copy(alpha = 0.90f),
+        shape = RoundedCornerShape(20.dp),
+        shadowElevation = 6.dp,
+        border = androidx.compose.foundation.BorderStroke(1.dp, CAPSULE_BORDER),
+        modifier = modifier.clickable(onClick = onShowToolbar)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(10.dp)
+                    .clip(CircleShape)
+                    .background(Color(activeColorArgb))
+                    .border(1.dp, Color.White.copy(alpha = 0.45f), CircleShape)
+            )
+            Text(
+                activeTool.label,
+                color = Color.White,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                "Mostrar barra",
+                color = Color(0xFFCBD5E1),
+                fontSize = 11.sp
+            )
+            Icon(
+                Icons.Rounded.KeyboardArrowDown,
+                contentDescription = "Mostrar barra de herramientas",
+                tint = Color.White,
+                modifier = Modifier.size(17.dp)
+            )
+        }
+    }
+}
+
 /**
  * Dialog to customize the floating toolbar: reorder tools, show/hide tools,
  * toggle compact mode, bottom mini pill, and quick position presets.
@@ -857,6 +923,7 @@ fun ToolbarCustomizeDialog(
     onToggleBottomMiniPill: (Boolean) -> Unit,
     onResetPosition: () -> Unit,
     onMoveToBottom: () -> Unit,
+    onHideToolbarNow: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val palette = LocalInkPalette.current
@@ -886,6 +953,14 @@ fun ToolbarCustomizeDialog(
                     OutlinedButton(onClick = onMoveToBottom, modifier = Modifier.weight(1f)) {
                         Text("Posición abajo", fontSize = 12.sp)
                     }
+                }
+                OutlinedButton(
+                    onClick = { onHideToolbarNow(); onDismiss() },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Rounded.VisibilityOff, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Ocultar barra flotante ahora", fontSize = 12.sp)
                 }
 
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {

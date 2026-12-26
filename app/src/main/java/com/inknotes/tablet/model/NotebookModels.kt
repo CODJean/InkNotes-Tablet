@@ -9,11 +9,121 @@ fun newId(): String = UUID.randomUUID().toString()
 data class FolderItem(
     val id: String = newId(),
     val name: String,
+    val parentFolderId: String? = null,
     val colorHex: Long = 0xFF3B82F6,
     val isFavorite: Boolean = false,
     val isLocked: Boolean = false,
     val createdAt: Long = System.currentTimeMillis()
 )
+
+object FolderHierarchy {
+    fun buildBreadcrumbPath(folders: List<FolderItem>, currentFolderId: String?): List<FolderItem> {
+        if (currentFolderId.isNullOrBlank()) return emptyList()
+        val byId = folders.associateBy { it.id }
+        val path = mutableListOf<FolderItem>()
+        val visited = mutableSetOf<String>()
+        var cursorId: String? = currentFolderId
+        while (cursorId != null && visited.add(cursorId)) {
+            val folder = byId[cursorId] ?: break
+            path.add(folder)
+            cursorId = folder.parentFolderId
+        }
+        return path.asReversed()
+    }
+
+    fun formatFolderPath(folders: List<FolderItem>, folderId: String?): String =
+        buildBreadcrumbPath(folders, folderId).joinToString(" / ") { it.name }
+
+    fun formatParentPath(folders: List<FolderItem>, folder: FolderItem): String {
+        val parentId = folder.parentFolderId ?: return ""
+        return formatFolderPath(folders, parentId)
+    }
+
+    fun collectDescendantFolderIds(folders: List<FolderItem>, rootFolderId: String): Set<String> {
+        val childrenByParent = folders.groupBy { it.parentFolderId }
+        val result = linkedSetOf<String>()
+        val queue = ArrayDeque<String>()
+        result.add(rootFolderId)
+        queue.addLast(rootFolderId)
+        while (queue.isNotEmpty()) {
+            val id = queue.removeFirst()
+            childrenByParent[id].orEmpty().forEach { child ->
+                if (result.add(child.id)) {
+                    queue.addLast(child.id)
+                }
+            }
+        }
+        return result
+    }
+
+    fun canMoveFolderTo(
+        folders: List<FolderItem>,
+        folderIdToMove: String,
+        targetParentId: String?
+    ): Boolean {
+        if (targetParentId == null) return true
+        val subtree = collectDescendantFolderIds(folders, folderIdToMove)
+        return targetParentId !in subtree
+    }
+
+    fun relativeSubpathSegments(
+        folders: List<FolderItem>,
+        ancestorFolderId: String,
+        targetFolderId: String?
+    ): List<String> {
+        if (targetFolderId == null || targetFolderId == ancestorFolderId) return emptyList()
+        val path = buildBreadcrumbPath(folders, targetFolderId)
+        val idx = path.indexOfFirst { it.id == ancestorFolderId }
+        if (idx < 0) return emptyList()
+        return path.subList(idx + 1, path.size).map { it.name }
+    }
+
+    fun countFolderContents(
+        folders: List<FolderItem>,
+        notebooks: List<NotebookMeta>,
+        folderId: String
+    ): Pair<Int, Int> {
+        val directSubfolders = folders.count { it.parentFolderId == folderId }
+        val subtreeIds = collectDescendantFolderIds(folders, folderId)
+        val recursiveNotebooks = notebooks.count { it.folderId in subtreeIds }
+        return directSubfolders to recursiveNotebooks
+    }
+
+    fun isEffectivelyLocked(folders: List<FolderItem>, folderId: String?): Boolean =
+        buildBreadcrumbPath(folders, folderId).any { it.isLocked }
+
+    fun orderedFolderTree(
+        folders: List<FolderItem>,
+        excludeSubtreeOf: String? = null
+    ): List<Pair<FolderItem, Int>> {
+        val excluded = if (excludeSubtreeOf != null) {
+            collectDescendantFolderIds(folders, excludeSubtreeOf)
+        } else {
+            emptySet()
+        }
+        val remaining = folders.filterNot { it.id in excluded }
+        val remainingIds = remaining.map { it.id }.toSet()
+        val childrenByParent = remaining.groupBy { f ->
+            val pid = f.parentFolderId
+            if (pid != null && pid in remainingIds) pid else null
+        }
+        val ordered = mutableListOf<Pair<FolderItem, Int>>()
+        val visited = mutableSetOf<String>()
+
+        fun visit(parentId: String?, depth: Int) {
+            childrenByParent[parentId].orEmpty()
+                .sortedBy { it.name.lowercase() }
+                .forEach { folder ->
+                    if (visited.add(folder.id)) {
+                        ordered.add(folder to depth)
+                        visit(folder.id, depth + 1)
+                    }
+                }
+        }
+        visit(null, 0)
+        return ordered
+    }
+}
 
 @Serializable
 enum class CoverStyle(

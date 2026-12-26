@@ -1,8 +1,10 @@
 package com.inknotes.tablet.ui.library
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -27,16 +30,19 @@ import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoStories
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.FolderSpecial
 import androidx.compose.material.icons.rounded.FolderZip
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MoreVert
@@ -67,6 +73,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -85,6 +92,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.inknotes.tablet.drive.DriveRemoteFile
+import com.inknotes.tablet.model.FolderHierarchy
 import com.inknotes.tablet.model.FolderItem
 import com.inknotes.tablet.model.NotebookMeta
 import com.inknotes.tablet.notion.NotionTarget
@@ -112,8 +120,10 @@ fun LibraryScreen(
     onExportFolderPdfZip: (FolderItem) -> Unit,
     onShareFolderPdfZip: (FolderItem) -> Unit,
     onDeleteFolder: (FolderItem) -> Unit,
+    onRequestMoveFolder: (FolderItem) -> Unit,
+    onRequestMoveNotebook: (NotebookMeta) -> Unit,
     onShowNewNotebookDialog: () -> Unit,
-    onShowCreateFolderDialog: () -> Unit,
+    onShowCreateFolderDialog: (parentFolderId: String?) -> Unit,
     onRequestImportPdf: () -> Unit,
     onRequestImportBundle: () -> Unit,
     onRequestLinkDriveFolder: () -> Unit,
@@ -135,42 +145,76 @@ fun LibraryScreen(
 ) {
     var showNewMenu by remember { mutableStateOf(false) }
 
-    val visibleFolders = remember(state.library.folders, state.selectedSection, state.selectedFolderId, state.searchQuery) {
+    val validFolderIds = remember(state.library.folders) {
+        state.library.folders.map { it.id }.toSet()
+    }
+    val currentFolder = state.library.folders.firstOrNull { it.id == state.selectedFolderId }
+    val breadcrumbs = remember(state.library.folders, state.selectedFolderId) {
+        FolderHierarchy.buildBreadcrumbPath(state.library.folders, state.selectedFolderId)
+    }
+
+    BackHandler(enabled = currentFolder != null) {
+        onSelectFolder(currentFolder?.parentFolderId)
+    }
+
+    val visibleFolders = remember(state.library.folders, state.selectedSection, state.selectedFolderId, state.searchQuery, validFolderIds) {
+        val q = state.searchQuery.trim()
         when {
-            state.selectedFolderId != null -> emptyList()
+            state.selectedFolderId != null -> {
+                if (q.isBlank()) {
+                    state.library.folders.filter { it.parentFolderId == state.selectedFolderId }
+                } else {
+                    val subtree = FolderHierarchy.collectDescendantFolderIds(state.library.folders, state.selectedFolderId)
+                    state.library.folders.filter {
+                        it.id != state.selectedFolderId && it.id in subtree && it.name.contains(q, ignoreCase = true)
+                    }
+                }
+            }
             state.selectedSection == LibrarySection.FAVORITE_FOLDERS -> state.library.folders.filter {
-                it.isFavorite && (state.searchQuery.isBlank() || it.name.contains(state.searchQuery, ignoreCase = true))
+                it.isFavorite && (q.isBlank() || it.name.contains(q, ignoreCase = true))
             }
             state.selectedSection == LibrarySection.FAVORITES -> state.library.folders.filter {
-                it.isFavorite && (state.searchQuery.isBlank() || it.name.contains(state.searchQuery, ignoreCase = true))
+                it.isFavorite && (q.isBlank() || it.name.contains(q, ignoreCase = true))
             }
-            state.selectedSection == LibrarySection.ALL_DOCS -> state.library.folders.filter {
-                state.searchQuery.isBlank() || it.name.contains(state.searchQuery, ignoreCase = true)
+            state.selectedSection == LibrarySection.ALL_DOCS -> {
+                if (q.isBlank()) {
+                    state.library.folders.filter { it.parentFolderId == null || it.parentFolderId !in validFolderIds }
+                } else {
+                    state.library.folders.filter { it.name.contains(q, ignoreCase = true) }
+                }
             }
             else -> emptyList()
         }
     }
 
-    val visibleNotebooks = remember(state.library.notebooks, state.selectedSection, state.selectedFolderId, state.searchQuery) {
+    val visibleNotebooks = remember(state.library.notebooks, state.library.folders, state.selectedSection, state.selectedFolderId, state.searchQuery, validFolderIds) {
+        val q = state.searchQuery.trim()
         if (state.selectedSection == LibrarySection.FAVORITE_FOLDERS && state.selectedFolderId == null) {
             emptyList()
+        } else if (state.selectedFolderId != null) {
+            if (q.isBlank()) {
+                state.library.notebooks.filter { it.folderId == state.selectedFolderId }
+            } else {
+                val subtree = FolderHierarchy.collectDescendantFolderIds(state.library.folders, state.selectedFolderId)
+                state.library.notebooks.filter { it.folderId in subtree && it.title.contains(q, ignoreCase = true) }
+            }
         } else {
             state.library.notebooks.filter { nb ->
                 val matchesSection = when (state.selectedSection) {
-                    LibrarySection.ALL_DOCS -> state.selectedFolderId == null || nb.folderId == state.selectedFolderId
+                    LibrarySection.ALL_DOCS -> if (q.isBlank()) {
+                        nb.folderId == null || nb.folderId !in validFolderIds
+                    } else true
                     LibrarySection.FAVORITES -> nb.isFavorite
-                    LibrarySection.FAVORITE_FOLDERS -> nb.folderId == state.selectedFolderId
+                    LibrarySection.FAVORITE_FOLDERS -> false
                     LibrarySection.GOOGLE_DRIVE -> true
                     LibrarySection.NOTION -> true
                 }
-                val matchesQuery = state.searchQuery.isBlank() ||
-                    nb.title.contains(state.searchQuery, ignoreCase = true)
+                val matchesQuery = q.isBlank() || nb.title.contains(q, ignoreCase = true)
                 matchesSection && matchesQuery
             }
         }
     }
 
-    val currentFolder = state.library.folders.firstOrNull { it.id == state.selectedFolderId }
     val palette = LocalInkPalette.current
 
     Row(modifier = Modifier.fillMaxSize().background(palette.libraryBg)) {
@@ -271,8 +315,8 @@ fun LibraryScreen(
                                 else -> "Mis Cuadernos"
                             }
                             if (currentFolder != null) {
-                                IconButton(onClick = { onSelectFolder(null) }) {
-                                    Icon(Icons.Rounded.FolderOpen, contentDescription = "Volver a carpetas", tint = InkPrimary)
+                                IconButton(onClick = { onSelectFolder(currentFolder.parentFolderId) }) {
+                                    Icon(Icons.Rounded.FolderOpen, contentDescription = "Subir un nivel", tint = InkPrimary)
                                 }
                             }
                             Text(titleText, fontWeight = FontWeight.Bold, fontSize = 24.sp)
@@ -328,9 +372,9 @@ fun LibraryScreen(
                                     onClick = { showNewMenu = false; onRequestImportPdf() }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("Nueva Carpeta") },
+                                    text = { Text(if (currentFolder != null) "Nueva Subcarpeta" else "Nueva Carpeta") },
                                     leadingIcon = { Icon(Icons.Rounded.CreateNewFolder, contentDescription = null) },
-                                    onClick = { showNewMenu = false; onShowCreateFolderDialog() }
+                                    onClick = { showNewMenu = false; onShowCreateFolderDialog(currentFolder?.id) }
                                 )
                                 DropdownMenuItem(
                                     text = { Text("Importar respaldo (.inknotes.zip)") },
@@ -371,52 +415,120 @@ fun LibraryScreen(
                     onToggleNotebookAutoSync = onToggleNotebookNotionAutoSync,
                     onSyncNotebookNow = onSyncNotebookToNotion
                 )
-            } else if (visibleFolders.isEmpty() && visibleNotebooks.isEmpty()) {
-                Box(Modifier.fillMaxSize().padding(innerPadding), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            if (state.selectedSection == LibrarySection.FAVORITE_FOLDERS) Icons.Rounded.FolderSpecial else Icons.Rounded.Description,
-                            contentDescription = null,
-                            tint = Color(0xFF94A3B8),
-                            modifier = Modifier.size(64.dp)
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            if (state.selectedSection == LibrarySection.FAVORITE_FOLDERS)
-                                "Aún no tienes carpetas favoritas.\nPulsa la estrella en cualquier carpeta para fijarla aquí."
-                            else "No se encontraron cuadernos ni carpetas.",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
             } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 185.dp),
-                    contentPadding = PaddingValues(20.dp),
-                    horizontalArrangement = Arrangement.spacedBy(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(24.dp),
-                    modifier = Modifier.fillMaxSize().padding(innerPadding)
-                ) {
-                    items(visibleFolders, key = { "folder_${it.id}" }) { folder ->
-                        FolderCard(
-                            folder = folder,
-                            itemCount = state.library.notebooks.count { it.folderId == folder.id },
-                            onClick = { onRequestOpenFolder(folder) },
-                            onToggleFavorite = { onToggleFolderFavorite(folder) },
-                            onToggleLocked = { onToggleFolderLocked(folder) },
-                            onExportPdfZip = { onExportFolderPdfZip(folder) },
-                            onSharePdfZip = { onShareFolderPdfZip(folder) },
-                            onDelete = { onDeleteFolder(folder) }
-                        )
+                Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                    if (currentFolder != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 20.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = palette.topChromeBg,
+                                modifier = Modifier.clickable { onSelectFolder(null) }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Rounded.Home, contentDescription = "Inicio", tint = InkPrimary, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Inicio", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                }
+                            }
+                            breadcrumbs.forEachIndexed { idx, crumb ->
+                                Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(16.dp))
+                                val isCurrent = idx == breadcrumbs.lastIndex
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isCurrent) InkPrimary.copy(alpha = 0.14f) else palette.topChromeBg,
+                                    modifier = Modifier.clickable(enabled = !isCurrent) { onSelectFolder(crumb.id) }
+                                ) {
+                                    Text(
+                                        crumb.name,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isCurrent) InkPrimary else palette.textPrimary,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            TextButton(onClick = { onShowCreateFolderDialog(currentFolder.id) }) {
+                                Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Nueva subcarpeta", fontSize = 12.sp)
+                            }
+                        }
                     }
-                    items(visibleNotebooks, key = { "nb_${it.id}" }) { nb ->
-                        NotebookCoverCard(
-                            meta = nb,
-                            onClick = { onOpenNotebook(nb) },
-                            onToggleFavorite = { onToggleFavorite(nb) },
-                            onToggleLocked = { onToggleNotebookLocked(nb) },
-                            onDelete = { onDeleteNotebook(nb.id) }
-                        )
+                    if (visibleFolders.isEmpty() && visibleNotebooks.isEmpty()) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(
+                                    if (state.selectedSection == LibrarySection.FAVORITE_FOLDERS) Icons.Rounded.FolderSpecial else Icons.Rounded.Description,
+                                    contentDescription = null,
+                                    tint = Color(0xFF94A3B8),
+                                    modifier = Modifier.size(64.dp)
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                Text(
+                                    when {
+                                        currentFolder != null -> "Esta carpeta está vacía.\nPulsa \"Nueva subcarpeta\" o \"+ Nuevo\" para crear contenido."
+                                        state.selectedSection == LibrarySection.FAVORITE_FOLDERS ->
+                                            "Aún no tienes carpetas favoritas.\nPulsa la estrella en cualquier carpeta para fijarla aquí."
+                                        else -> "No se encontraron cuadernos ni carpetas."
+                                    },
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Adaptive(minSize = 185.dp),
+                            contentPadding = PaddingValues(20.dp),
+                            horizontalArrangement = Arrangement.spacedBy(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(24.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            items(visibleFolders, key = { "folder_${it.id}" }) { folder ->
+                                val (subCount, nbCount) = FolderHierarchy.countFolderContents(
+                                    state.library.folders,
+                                    state.library.notebooks,
+                                    folder.id
+                                )
+                                val parentPath = if (state.selectedFolderId == null && folder.parentFolderId != null) {
+                                    FolderHierarchy.formatParentPath(state.library.folders, folder)
+                                } else ""
+                                FolderCard(
+                                    folder = folder,
+                                    subfolderCount = subCount,
+                                    notebookCount = nbCount,
+                                    parentPathLabel = parentPath,
+                                    onClick = { onRequestOpenFolder(folder) },
+                                    onToggleFavorite = { onToggleFolderFavorite(folder) },
+                                    onToggleLocked = { onToggleFolderLocked(folder) },
+                                    onCreateSubfolderHere = { onShowCreateFolderDialog(folder.id) },
+                                    onRequestMoveFolder = { onRequestMoveFolder(folder) },
+                                    onExportPdfZip = { onExportFolderPdfZip(folder) },
+                                    onSharePdfZip = { onShareFolderPdfZip(folder) },
+                                    onDelete = { onDeleteFolder(folder) }
+                                )
+                            }
+                            items(visibleNotebooks, key = { "nb_${it.id}" }) { nb ->
+                                NotebookCoverCard(
+                                    meta = nb,
+                                    onClick = { onOpenNotebook(nb) },
+                                    onToggleFavorite = { onToggleFavorite(nb) },
+                                    onToggleLocked = { onToggleNotebookLocked(nb) },
+                                    onRequestMoveNotebook = { onRequestMoveNotebook(nb) },
+                                    onDelete = { onDeleteNotebook(nb.id) }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -427,10 +539,14 @@ fun LibraryScreen(
 @Composable
 private fun FolderCard(
     folder: FolderItem,
-    itemCount: Int,
+    subfolderCount: Int,
+    notebookCount: Int,
+    parentPathLabel: String,
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
     onToggleLocked: () -> Unit,
+    onCreateSubfolderHere: () -> Unit,
+    onRequestMoveFolder: () -> Unit,
     onExportPdfZip: () -> Unit,
     onSharePdfZip: () -> Unit,
     onDelete: () -> Unit
@@ -487,6 +603,16 @@ private fun FolderCard(
                     }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                         DropdownMenuItem(
+                            text = { Text("Crear subcarpeta aquí") },
+                            leadingIcon = { Icon(Icons.Rounded.CreateNewFolder, contentDescription = null) },
+                            onClick = { menuOpen = false; onCreateSubfolderHere() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Mover a carpeta…") },
+                            leadingIcon = { Icon(Icons.Rounded.DriveFileMove, contentDescription = null) },
+                            onClick = { menuOpen = false; onRequestMoveFolder() }
+                        )
+                        DropdownMenuItem(
                             text = { Text(if (folder.isFavorite) "Quitar de Carpetas Fav." else "Añadir a Carpetas Fav.") },
                             leadingIcon = { Icon(Icons.Rounded.Star, contentDescription = null) },
                             onClick = { menuOpen = false; onToggleFavorite() }
@@ -522,7 +648,15 @@ private fun FolderCard(
         }
         Spacer(Modifier.height(8.dp))
         Text(folder.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text("$itemCount cuaderno(s)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val countText = if (subfolderCount > 0) {
+            "$subfolderCount subcarpeta(s) · $notebookCount cuaderno(s)"
+        } else {
+            "$notebookCount cuaderno(s)"
+        }
+        Text(countText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (parentPathLabel.isNotBlank()) {
+            Text(parentPathLabel, fontSize = 10.sp, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
@@ -532,6 +666,7 @@ private fun NotebookCoverCard(
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
     onToggleLocked: () -> Unit,
+    onRequestMoveNotebook: () -> Unit,
     onDelete: () -> Unit
 ) {
     var menuOpen by remember { mutableStateOf(false) }
@@ -630,6 +765,11 @@ private fun NotebookCoverCard(
                         DropdownMenuItem(
                             text = { Text("Abrir") },
                             onClick = { menuOpen = false; onClick() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Mover a carpeta…") },
+                            leadingIcon = { Icon(Icons.Rounded.DriveFileMove, contentDescription = null) },
+                            onClick = { menuOpen = false; onRequestMoveNotebook() }
                         )
                         DropdownMenuItem(
                             text = { Text(if (meta.isLocked) "Quitar bloqueo" else "Bloquear con PIN/Huella") },

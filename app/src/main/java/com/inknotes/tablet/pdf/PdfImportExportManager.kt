@@ -16,6 +16,7 @@ import com.inknotes.tablet.canvas.PaperRenderer
 import com.inknotes.tablet.canvas.ZoomController
 import com.inknotes.tablet.data.NotebookRepository
 import com.inknotes.tablet.model.CoverStyle
+import com.inknotes.tablet.model.FolderHierarchy
 import com.inknotes.tablet.model.FolderItem
 import com.inknotes.tablet.model.NotePage
 import com.inknotes.tablet.model.NotebookMeta
@@ -414,7 +415,8 @@ class PdfImportExportManager(
     suspend fun exportFolderAsPdfZip(
         folder: FolderItem,
         notebooksInFolder: List<NotebookMeta>,
-        outputStream: OutputStream
+        outputStream: OutputStream,
+        allFolders: List<FolderItem> = emptyList()
     ): Int = withContext(Dispatchers.IO) {
         require(notebooksInFolder.isNotEmpty()) {
             "La carpeta \"${folder.name}\" está vacía; no hay PDFs para exportar."
@@ -425,7 +427,12 @@ class PdfImportExportManager(
 
         ZipOutputStream(BufferedOutputStream(outputStream)).use { zos ->
             notebooksInFolder.forEach { nb ->
-                val entryName = buildUniqueZipEntryName(nb.title, "pdf", usedNames)
+                val relSegments = if (allFolders.isNotEmpty()) {
+                    FolderHierarchy.relativeSubpathSegments(allFolders, folder.id, nb.folderId)
+                } else {
+                    emptyList()
+                }
+                val entryName = buildUniqueZipEntryPath(relSegments, nb.title, "pdf", usedNames)
                 val tempPdf = File(tempPdfDir, "tmp_${newId()}.pdf")
                 try {
                     tempPdf.outputStream().use { fos ->
@@ -458,12 +465,24 @@ class PdfImportExportManager(
             title: String,
             extension: String,
             usedNames: MutableSet<String>
+        ): String = buildUniqueZipEntryPath(emptyList(), title, extension, usedNames)
+
+        fun buildUniqueZipEntryPath(
+            relativeFolderSegments: List<String>,
+            title: String,
+            extension: String,
+            usedNames: MutableSet<String>
         ): String {
+            val prefix = relativeFolderSegments
+                .map { sanitizeBaseName(it) }
+                .filter { it.isNotBlank() }
+                .joinToString("/")
             val base = sanitizeBaseName(title)
-            var candidate = "$base.$extension"
+            val dirPrefix = if (prefix.isNotEmpty()) "$prefix/" else ""
+            var candidate = "$dirPrefix$base.$extension"
             var counter = 2
             while (!usedNames.add(candidate.lowercase())) {
-                candidate = "${base}_$counter.$extension"
+                candidate = "${dirPrefix}${base}_$counter.$extension"
                 counter++
             }
             return candidate

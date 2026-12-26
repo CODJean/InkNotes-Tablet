@@ -1,6 +1,7 @@
 package com.inknotes.tablet.data
 
 import com.inknotes.tablet.model.CoverStyle
+import com.inknotes.tablet.model.FolderHierarchy
 import com.inknotes.tablet.model.FolderItem
 import com.inknotes.tablet.model.InkStroke
 import com.inknotes.tablet.model.LibraryIndex
@@ -317,26 +318,77 @@ class NotebookRepository(
         meta
     }
 
-    suspend fun createFolder(name: String, colorHex: Long = 0xFF2563EB): FolderItem =
+    suspend fun createFolder(
+        name: String,
+        colorHex: Long = 0xFF2563EB,
+        parentFolderId: String? = null
+    ): FolderItem =
         withContext(Dispatchers.IO) {
-            val folder = FolderItem(name = name.trim().ifBlank { "Nueva Carpeta" }, colorHex = colorHex)
             val index = loadLibraryIndex()
+            val validParent = parentFolderId?.takeIf { pid -> index.folders.any { it.id == pid } }
+            val folder = FolderItem(
+                name = name.trim().ifBlank { "Nueva Carpeta" },
+                parentFolderId = validParent,
+                colorHex = colorHex
+            )
             saveLibraryIndexInternal(index.copy(folders = index.folders + folder))
             folder
         }
 
     suspend fun deleteFolder(folderId: String) = withContext(Dispatchers.IO) {
         val index = loadLibraryIndex()
-        val updatedNotebooks = index.notebooks.map {
-            if (it.folderId == folderId) it.copy(folderId = null) else it
+        val target = index.folders.firstOrNull { it.id == folderId } ?: return@withContext
+        val replacementParentId = target.parentFolderId
+        val updatedFolders = index.folders
+            .filterNot { it.id == folderId }
+            .map { f -> if (f.parentFolderId == folderId) f.copy(parentFolderId = replacementParentId) else f }
+        val now = System.currentTimeMillis()
+        val updatedNotebooks = index.notebooks.map { nb ->
+            if (nb.folderId == folderId) {
+                val moved = nb.copy(folderId = replacementParentId, updatedAt = now)
+                writeNotebookMetaInternal(moved)
+                moved
+            } else nb
         }
         saveLibraryIndexInternal(
             index.copy(
-                folders = index.folders.filterNot { it.id == folderId },
+                folders = updatedFolders,
                 notebooks = updatedNotebooks
             )
         )
     }
+
+    suspend fun moveFolder(folderId: String, targetParentId: String?): Boolean =
+        withContext(Dispatchers.IO) {
+            val index = loadLibraryIndex()
+            if (index.folders.none { it.id == folderId }) return@withContext false
+            if (targetParentId != null && index.folders.none { it.id == targetParentId }) {
+                return@withContext false
+            }
+            if (!FolderHierarchy.canMoveFolderTo(index.folders, folderId, targetParentId)) {
+                return@withContext false
+            }
+            val updatedFolders = index.folders.map { f ->
+                if (f.id == folderId) f.copy(parentFolderId = targetParentId) else f
+            }
+            saveLibraryIndexInternal(index.copy(folders = updatedFolders))
+            true
+        }
+
+    suspend fun moveNotebookToFolder(notebookId: String, targetFolderId: String?): NotebookMeta? =
+        withContext(Dispatchers.IO) {
+            val index = loadLibraryIndex()
+            if (targetFolderId != null && index.folders.none { it.id == targetFolderId }) {
+                return@withContext null
+            }
+            val meta = loadNotebookMeta(notebookId) ?: return@withContext null
+            val updated = meta.copy(folderId = targetFolderId, updatedAt = System.currentTimeMillis())
+            writeNotebookMetaInternal(updated)
+            saveLibraryIndexInternal(
+                index.copy(notebooks = index.notebooks.map { if (it.id == updated.id) updated else it })
+            )
+            updated
+        }
 
     suspend fun toggleFolderFavorite(folderId: String): FolderItem? = withContext(Dispatchers.IO) {
         val index = loadLibraryIndex()

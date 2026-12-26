@@ -4,7 +4,16 @@ Aplicación nativa de Android (**Kotlin + Jetpack Compose + Hardware-Accelerated
 
 ## Descargar APK
 
-- **[Descargar InkNotes-Tablet.apk (v1.4.2)](https://github.com/CODJean/InkNotes-Tablet/releases/download/v1.4.2/InkNotes-Tablet.apk)**
+- **[Descargar InkNotes-Tablet.apk (v1.4.3)](https://github.com/CODJean/InkNotes-Tablet/releases/download/v1.4.3/InkNotes-Tablet.apk)**
+
+## Novedades en `v1.4.3`
+
+- **Carpetas dentro de carpetas (subcarpetas ilimitadas)**:
+  - Crea subcarpetas dentro de cualquier carpeta desde **`+ Nuevo → Nueva Subcarpeta`**, el enlace **`+ Nueva subcarpeta`** en la ruta de navegación, o el menú **`⋮ → Crear subcarpeta aquí`** de cada tarjeta.
+  - **Barra de navegación jerárquica (*breadcrumbs*)** (`Inicio › Universidad › Semestre 2 › Cálculo II`) para volver a cualquier nivel en 1 toque; el botón Atrás de Android también sube un nivel.
+  - **Mover carpetas y cuadernos** (`⋮ → Mover a carpeta…`) con vista en árbol indentada y protección automática anti-ciclos (impide mover una carpeta dentro de sí misma o de sus subcarpetas).
+  - **Conteo recursivo, búsqueda y seguridad heredada**: cada carpeta muestra el número de subcarpetas y cuadernos totales; el bloqueo con PIN/Huella de una carpeta padre protege también a sus subcarpetas; eliminar una carpeta intermedia sube su contenido un nivel sin borrar tus notas.
+  - **Exportación `.zip` de PDFs recursiva**: al exportar o compartir una carpeta en ZIP se incluyen los PDFs de sus subcarpetas conservando su estructura interna.
 
 ## Novedades en `v1.4.2`
 

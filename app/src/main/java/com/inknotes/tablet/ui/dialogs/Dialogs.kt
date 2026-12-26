@@ -29,12 +29,16 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.NoteAdd
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.RotateRight
@@ -77,6 +81,7 @@ import com.inknotes.tablet.ai.SummaryScope
 import com.inknotes.tablet.ai.SummaryStyle
 import com.inknotes.tablet.data.AppSettings
 import com.inknotes.tablet.model.CoverStyle
+import com.inknotes.tablet.model.FolderItem
 import com.inknotes.tablet.model.NotePage
 import com.inknotes.tablet.model.PageOrientation
 import com.inknotes.tablet.model.PaperSize
@@ -715,22 +720,38 @@ fun PageSetupDialog(
 
 @Composable
 fun CreateFolderDialog(
+    parentFolderPath: String? = null,
     onDismiss: () -> Unit,
     onCreate: (String, Long) -> Unit
 ) {
     var name by remember { mutableStateOf("") }
     var color by remember { mutableLongStateOf(0xFF2563EBL) }
     val palette = listOf(0xFF2563EBL, 0xFF10B981L, 0xFFF59E0BL, 0xFFEF4444L, 0xFF8B5CF6L, 0xFF06B6D4L)
+    val isSubfolder = !parentFolderPath.isNullOrBlank()
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Nueva Carpeta") },
+        title = { Text(if (isSubfolder) "Nueva Subcarpeta" else "Nueva Carpeta") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (isSubfolder) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            "Dentro de: $parentFolderPath",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("Nombre de la carpeta") },
+                    label = { Text(if (isSubfolder) "Nombre de la subcarpeta" else "Nombre de la carpeta") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -749,9 +770,79 @@ fun CreateFolderDialog(
             }
         },
         confirmButton = {
-            Button(onClick = { onCreate(name.ifBlank { "Carpeta" }, color); onDismiss() }) { Text("Crear") }
+            Button(onClick = { onCreate(name.ifBlank { if (isSubfolder) "Subcarpeta" else "Carpeta" }, color); onDismiss() }) {
+                Text("Crear")
+            }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } }
+    )
+}
+
+@Composable
+fun MoveToFolderDialog(
+    itemTitle: String,
+    currentFolderId: String?,
+    folderTree: List<Pair<FolderItem, Int>>,
+    onSelectDestination: (String?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Mover \"$itemTitle\"") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(340.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val rootSelected = currentFolderId == null
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (rootSelected) InkPrimary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelectDestination(null); onDismiss() }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.Home, contentDescription = null, tint = InkPrimary, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Text("Mis Cuadernos (Raíz)", fontWeight = if (rootSelected) FontWeight.Bold else FontWeight.Medium, modifier = Modifier.weight(1f))
+                        if (rootSelected) {
+                            Icon(Icons.Rounded.Check, contentDescription = null, tint = InkPrimary, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+                folderTree.forEach { (folder, depth) ->
+                    val selected = folder.id == currentFolderId
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (selected) InkPrimary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = (depth.coerceAtMost(5) * 18).dp)
+                            .clickable { onSelectDestination(folder.id); onDismiss() }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.Folder, contentDescription = null, tint = Color(folder.colorHex), modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Text(folder.name, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal, modifier = Modifier.weight(1f))
+                            if (selected) {
+                                Icon(Icons.Rounded.Check, contentDescription = null, tint = InkPrimary, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } }
     )
 }
 

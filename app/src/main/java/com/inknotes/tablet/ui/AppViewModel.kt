@@ -28,6 +28,7 @@ import com.inknotes.tablet.drive.GoogleDriveManager
 import com.inknotes.tablet.model.AppVisualStyle
 import com.inknotes.tablet.model.BrushPreset
 import com.inknotes.tablet.model.CoverStyle
+import com.inknotes.tablet.model.FolderHierarchy
 import com.inknotes.tablet.model.FolderItem
 import com.inknotes.tablet.model.LibraryIndex
 import com.inknotes.tablet.model.NotePage
@@ -332,11 +333,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(searchQuery = query) }
     }
 
-    fun createFolder(name: String, colorHex: Long) {
+    fun createFolder(
+        name: String,
+        colorHex: Long,
+        parentFolderId: String? = _uiState.value.selectedFolderId
+    ) {
         viewModelScope.launch {
-            repository.createFolder(name, colorHex)
+            repository.createFolder(name, colorHex, parentFolderId)
             refreshLibrary()
-            showToast("Carpeta \"$name\" creada.")
+            showToast(if (parentFolderId != null) "Subcarpeta \"$name\" creada." else "Carpeta \"$name\" creada.")
         }
     }
 
@@ -344,10 +349,51 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.deleteFolder(folder.id)
             if (_uiState.value.selectedFolderId == folder.id) {
-                _uiState.update { it.copy(selectedFolderId = null) }
+                _uiState.update { it.copy(selectedFolderId = folder.parentFolderId) }
             }
             refreshLibrary()
-            showToast("Carpeta eliminada.")
+            showToast("Carpeta eliminada (su contenido se movió un nivel arriba).")
+        }
+    }
+
+    fun moveFolder(folder: FolderItem, targetParentId: String?) {
+        viewModelScope.launch {
+            val ok = repository.moveFolder(folder.id, targetParentId)
+            if (!ok) {
+                showToast("No se puede mover una carpeta dentro de sí misma o una subcarpeta.")
+                return@launch
+            }
+            refreshLibrary()
+            val destLabel = if (targetParentId == null) {
+                "Raíz (Mis Cuadernos)"
+            } else {
+                FolderHierarchy.formatFolderPath(_uiState.value.library.folders, targetParentId).ifBlank { "destino" }
+            }
+            showToast("\"${folder.name}\" movida a $destLabel.")
+        }
+    }
+
+    fun moveNotebookToFolder(meta: NotebookMeta, targetFolderId: String?) {
+        viewModelScope.launch {
+            val updated = repository.moveNotebookToFolder(meta.id, targetFolderId)
+            if (updated == null) {
+                showToast("No se pudo mover el cuaderno.")
+                return@launch
+            }
+            _uiState.update { state ->
+                state.copy(
+                    openTabs = state.openTabs.map { tab ->
+                        if (tab.meta.id == updated.id) tab.copy(meta = updated) else tab
+                    }
+                )
+            }
+            refreshLibrary()
+            val destLabel = if (targetFolderId == null) {
+                "Raíz (Mis Cuadernos)"
+            } else {
+                FolderHierarchy.formatFolderPath(_uiState.value.library.folders, targetFolderId).ifBlank { "destino" }
+            }
+            showToast("\"${meta.title}\" movido a $destLabel.")
         }
     }
 
@@ -406,7 +452,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         outputStream: OutputStream,
         onDone: (Boolean, String) -> Unit
     ) {
-        val notebooks = _uiState.value.library.notebooks.filter { it.folderId == folder.id }
+        val lib = _uiState.value.library
+        val subtreeIds = FolderHierarchy.collectDescendantFolderIds(lib.folders, folder.id)
+        val notebooks = lib.notebooks.filter { it.folderId in subtreeIds }
         if (notebooks.isEmpty()) {
             runCatching { outputStream.close() }
             onDone(false, "La carpeta \"${folder.name}\" no contiene cuadernos.")
@@ -415,7 +463,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             showToast("Exportando ${notebooks.size} PDF(s) en ZIP…")
             runCatching {
-                val count = pdfManager.exportFolderAsPdfZip(folder, notebooks, outputStream)
+                val count = pdfManager.exportFolderAsPdfZip(folder, notebooks, outputStream, lib.folders)
                 withContext(Dispatchers.IO) { outputStream.close() }
                 onDone(true, "ZIP exportado con $count PDF(s) de \"${folder.name}\".")
             }.onFailure { err ->
@@ -426,12 +474,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     suspend fun exportFolderToShareZipFile(folder: FolderItem): File? = withContext(Dispatchers.IO) {
-        val notebooks = _uiState.value.library.notebooks.filter { it.folderId == folder.id }
+        val lib = _uiState.value.library
+        val subtreeIds = FolderHierarchy.collectDescendantFolderIds(lib.folders, folder.id)
+        val notebooks = lib.notebooks.filter { it.folderId in subtreeIds }
         if (notebooks.isEmpty()) return@withContext null
         val shareDir = File(getApplication<Application>().cacheDir, "shared").apply { mkdirs() }
         val file = File(shareDir, pdfManager.safeFileName("${folder.name}_PDFs", "zip"))
         file.outputStream().use { os ->
-            pdfManager.exportFolderAsPdfZip(folder, notebooks, os)
+            pdfManager.exportFolderAsPdfZip(folder, notebooks, os, lib.folders)
         }
         file
     }
@@ -2227,7 +2277,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (!silent) _uiState.update { it.copy(isSyncingNotion = true, notionStatusMessage = null) }
             runCatching {
                 val pages = repository.loadPages(meta.id)
-                val folderName = _uiState.value.library.folders.firstOrNull { it.id == meta.folderId }?.name
+                val folderName = FolderHierarchy.formatFolderPath(_uiState.value.library.folders, meta.folderId)
+                    .takeIf { it.isNotBlank() }
                 val pdfNums = pages.mapNotNull { it.pdfPageIndex?.plus(1) }.sorted()
                 val pdfTexts = if (pdfNums.isNotEmpty()) {
                     pdfManager.extractPdfText(meta.id, pdfNums.first(), pdfNums.last())

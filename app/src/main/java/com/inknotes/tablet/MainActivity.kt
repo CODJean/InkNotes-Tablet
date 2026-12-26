@@ -40,7 +40,9 @@ import com.google.android.gms.common.api.ApiException
 import com.inknotes.tablet.auth.AuthorizationOutcome
 import com.inknotes.tablet.auth.GoogleAuthManager
 import com.inknotes.tablet.canvas.InkCanvasView
+import com.inknotes.tablet.model.FolderHierarchy
 import com.inknotes.tablet.model.FolderItem
+import com.inknotes.tablet.model.NotebookMeta
 import com.inknotes.tablet.model.PhotoElement
 import com.inknotes.tablet.model.TextBoxElement
 import com.inknotes.tablet.security.AppSecurityManager
@@ -53,6 +55,7 @@ import com.inknotes.tablet.ui.dialogs.AppLockOverlay
 import com.inknotes.tablet.ui.dialogs.CreateFolderDialog
 import com.inknotes.tablet.ui.dialogs.DriveSyncDialog
 import com.inknotes.tablet.ui.dialogs.GoogleAccountDialog
+import com.inknotes.tablet.ui.dialogs.MoveToFolderDialog
 import com.inknotes.tablet.ui.dialogs.NewNotebookDialog
 import com.inknotes.tablet.ui.dialogs.NotionInAppWebViewDialog
 import com.inknotes.tablet.ui.dialogs.PageSetupDialog
@@ -141,6 +144,9 @@ class MainActivity : FragmentActivity() {
                 // Local dialog state
                 var showNewNotebookDialog by remember { mutableStateOf(false) }
                 var showCreateFolderDialog by remember { mutableStateOf(false) }
+                var createFolderParentId by remember { mutableStateOf<String?>(null) }
+                var folderToMove by remember { mutableStateOf<FolderItem?>(null) }
+                var notebookToMove by remember { mutableStateOf<NotebookMeta?>(null) }
                 var showSettingsDialog by remember { mutableStateOf(false) }
                 var showSecurityDialog by remember { mutableStateOf(false) }
                 var showGoogleAccountDialog by remember { mutableStateOf(false) }
@@ -564,7 +570,8 @@ class MainActivity : FragmentActivity() {
                                 onSelectSection = viewModel::selectSection,
                                 onSelectFolder = viewModel::selectFolder,
                                 onRequestOpenFolder = { folder ->
-                                    runProtectedIfLocked(folder.isLocked, "Abrir carpeta \"${folder.name}\"") {
+                                    val locked = FolderHierarchy.isEffectivelyLocked(state.library.folders, folder.id)
+                                    runProtectedIfLocked(locked, "Abrir carpeta \"${folder.name}\"") {
                                         viewModel.selectFolder(folder.id)
                                     }
                                 },
@@ -580,8 +587,10 @@ class MainActivity : FragmentActivity() {
                                 onToggleFolderFavorite = viewModel::toggleFolderFavorite,
                                 onToggleFolderLocked = viewModel::toggleFolderLocked,
                                 onExportFolderPdfZip = { folder ->
-                                    runProtectedIfLocked(folder.isLocked, "Exportar \"${folder.name}\"") {
-                                        val count = state.library.notebooks.count { it.folderId == folder.id }
+                                    val locked = FolderHierarchy.isEffectivelyLocked(state.library.folders, folder.id)
+                                    runProtectedIfLocked(locked, "Exportar \"${folder.name}\"") {
+                                        val subtreeIds = FolderHierarchy.collectDescendantFolderIds(state.library.folders, folder.id)
+                                        val count = state.library.notebooks.count { it.folderId in subtreeIds }
                                         if (count == 0) {
                                             viewModel.showToast("La carpeta \"${folder.name}\" está vacía.")
                                         } else {
@@ -593,13 +602,19 @@ class MainActivity : FragmentActivity() {
                                     }
                                 },
                                 onShareFolderPdfZip = { folder ->
-                                    runProtectedIfLocked(folder.isLocked, "Compartir \"${folder.name}\"") {
+                                    val locked = FolderHierarchy.isEffectivelyLocked(state.library.folders, folder.id)
+                                    runProtectedIfLocked(locked, "Compartir \"${folder.name}\"") {
                                         shareFolderZip(folder)
                                     }
                                 },
                                 onDeleteFolder = viewModel::deleteFolder,
+                                onRequestMoveFolder = { folder -> folderToMove = folder },
+                                onRequestMoveNotebook = { nb -> notebookToMove = nb },
                                 onShowNewNotebookDialog = { showNewNotebookDialog = true },
-                                onShowCreateFolderDialog = { showCreateFolderDialog = true },
+                                onShowCreateFolderDialog = { parentId ->
+                                    createFolderParentId = parentId
+                                    showCreateFolderDialog = true
+                                },
                                 onRequestImportPdf = { importPdfLauncher.launch(arrayOf("application/pdf")) },
                                 onRequestImportBundle = {
                                     importBundleLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
@@ -638,9 +653,37 @@ class MainActivity : FragmentActivity() {
                 }
 
                 if (showCreateFolderDialog) {
+                    val parentPath = FolderHierarchy.formatFolderPath(state.library.folders, createFolderParentId)
+                        .takeIf { it.isNotBlank() }
                     CreateFolderDialog(
+                        parentFolderPath = parentPath,
                         onDismiss = { showCreateFolderDialog = false },
-                        onCreate = { name, colorHex -> viewModel.createFolder(name, colorHex) }
+                        onCreate = { name, colorHex ->
+                            viewModel.createFolder(name, colorHex, createFolderParentId)
+                        }
+                    )
+                }
+
+                folderToMove?.let { movingFolder ->
+                    MoveToFolderDialog(
+                        itemTitle = movingFolder.name,
+                        currentFolderId = movingFolder.parentFolderId,
+                        folderTree = FolderHierarchy.orderedFolderTree(
+                            state.library.folders,
+                            excludeSubtreeOf = movingFolder.id
+                        ),
+                        onSelectDestination = { destId -> viewModel.moveFolder(movingFolder, destId) },
+                        onDismiss = { folderToMove = null }
+                    )
+                }
+
+                notebookToMove?.let { movingNotebook ->
+                    MoveToFolderDialog(
+                        itemTitle = movingNotebook.title,
+                        currentFolderId = movingNotebook.folderId,
+                        folderTree = FolderHierarchy.orderedFolderTree(state.library.folders),
+                        onSelectDestination = { destId -> viewModel.moveNotebookToFolder(movingNotebook, destId) },
+                        onDismiss = { notebookToMove = null }
                     )
                 }
 
